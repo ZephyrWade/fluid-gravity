@@ -1,0 +1,14 @@
+{
+  "name": "倾斜流体 · Tilt Fluid",
+  "short_name": "倾斜流体",
+  "description": "一滩会根据手机倾斜角度流淌、撞到屏幕边缘会飞溅的流体",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

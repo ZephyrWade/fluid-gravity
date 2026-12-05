@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>倾斜流体</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #060a16;
+    touch-action: none; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  #c { position: fixed; left: 0; top: 0; display: block; touch-action: none; }
+
+  #hint {
+    position: fixed; left: 50%; top: calc(10px + env(safe-area-inset-top, 0px));
+    transform: translateX(-50%);
+    color: rgba(210, 228, 255, .84); font-size: 12px; letter-spacing: .05em;
+    background: rgba(10, 18, 34, .5); border: 1px solid rgba(140, 190, 255, .16);
+    padding: 6px 12px; border-radius: 999px; white-space: nowrap;
+    pointer-events: none; transition: opacity .5s; z-index: 5;
+    max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
+  }
+  #hint.gone { opacity: 0; }
+
+  #ui {
+    position: fixed; left: 8px; right: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    z-index: 6; transition: opacity .25s, transform .25s;
+  }
+  #ui.hidden { opacity: 0; transform: translateY(14px); pointer-events: none; }
+  .grp {
+    display: flex; align-items: center; gap: 2px;
+    background: rgba(10, 18, 34, .52);
+    border: 1px solid rgba(140, 190, 255, .16);
+    border-radius: 999px; padding: 2px 4px;
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  }
+  .lbl { font-size: 11px; color: rgba(170, 195, 230, .55); padding: 0 4px 0 6px; }
+  button {
+    appearance: none; border: 0; background: transparent; color: rgba(200, 220, 255, .72);
+    font: inherit; font-size: 12px; line-height: 1; padding: 9px 10px; border-radius: 999px;
+    white-space: nowrap; transition: background .15s, color .15s;
+  }
+  button.on { background: rgba(120, 190, 255, .26); color: #eaf4ff; }
+  button:active { background: rgba(120, 190, 255, .4); }
+  @media (max-height: 420px) { .hide-sm { display: none; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hint">倾斜手机，让液体流下去 · 轻点顶起水包，双击溅射</div>
+
+<div id="ui">
+  <div class="grp" id="mattery">
+    <span class="lbl">稠度</span>
+    <button data-v="0">水</button>
+    <button data-v="1">糖浆</button>
+    <button data-v="2">蜂蜜</button>
+    <button data-v="3">果冻</button>
+  </div>
+  <div class="grp" id="colorg">
+    <span class="lbl">配色</span>
+    <button data-v="0">霓虹</button>
+    <button data-v="1">熔岩</button>
+    <button data-v="2">极光</button>
+    <button data-v="3">牛奶</button>
+  </div>
+  <div class="grp">
+    <button id="calib">校准</button>
+    <button id="autoTilt">自动</button>
+    <button id="pour">倒满</button>
+    <button id="reset">重来</button>
+    <button id="fullscreen" class="hide-sm">全屏</button>
+    <button id="hideUi">隐藏</button>
+  </div>
+</div>
+
+<!-- 物理核心（同时供 Node 单元测试使用） -->
+<script src="fluid-core.js"></script>
+<script src="app.js"></script>
+<script src="sw-register.js"></script>
+</body>
+</html>

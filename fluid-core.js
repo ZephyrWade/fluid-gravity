@@ -1,0 +1,660 @@
+/* =============================================================
+ *  fluid-core.js — 倾斜流体 · 物理核心（纯逻辑，浏览器 / Node 共用）
+ *
+ *  屏幕 = 一口俯视的浅池：液面高度 H(x,y) 定义在规则网格上，
+ *  手机倾斜时局部重力 g = (gx, gy)（屏幕坐标，y 向下，m/s²）。
+ *
+ *  ① 水位与坡度（倾斜 → 液体涌向低处）
+ *        水位 L = H·(1 + s·(u − ½))，s 为倾斜坡度（按粘稠度打折）
+ *        倾斜时低处的水位天然更高（相当于液面在重力作用下的倾斜），
+ *        相邻格子的水位差就是驱动水流的压强差。
+ *
+ *  ② 浅水式输运（有限体积 / 迎风，严格守恒）
+ *        每个界面的通量 F = (H · v)，v 由水位差驱动：
+ *            v = −k · (L_next − L_self) / h    （高处流向低处）
+ *        流量再按当前水量截断，保证任何格子都不会被抽干或倒成负数。
+ *        平移对称（所有格子加同一常数不改变流量），因此静止时不动；
+ *        倾斜时水一路流到低处，撞到屏幕边缘就停住、堆起来。
+ *
+ *  ③ 硬墙 + 飞溅
+ *        四周是固体墙：撞墙吸收法向速度；粒子按完整 g 抛物线飞，
+ *        落回液面后按粘稠度粘附或融合。
+ *
+ *  ④ 稳定器
+ *        NaN / 负值 / 单格异常尖峰兜底，并以初始总液量为基准做温和归一，
+ *        长时间运行不漏水、不鼓包。
+ *
+ *  坐标：世界坐标 = CSS 像素，原点左上，x 右、y 下；网格 idx = j*nx+i。
+ *  标定：1000 px ≈ 1 m（仅用于 m/s² → px/s²）。
+ * ============================================================= */
+(function (root) {
+  'use strict';
+
+  var EPS_H = 1.0;          // 单格最少水量
+  var POUR_TIME = 1.0;      // “倒水”动画时长（秒）
+  var G = 9.81;
+  var MAX_V = 900;          // 速度上限（格/秒）
+  var PXM = 1000;           // 像素/米
+
+  /* 材质：sw=倾斜敏感度，drag=阻力，rest=回弹，splash=飞溅，stick=粘附 */
+  var MATERIALS = [
+    { name: '水',   sw: 1.00, drag: 1.1, rest: 0.45, splash: 1.00, stick: 0.10 },
+    { name: '糖浆', sw: 0.70, drag: 2.4, rest: 0.18, splash: 0.62, stick: 0.45 },
+    { name: '蜂蜜', sw: 0.42, drag: 4.8, rest: 0.05, splash: 0.28, stick: 0.85 },
+    { name: '果冻', sw: 0.20, drag: 8.0, rest: 0.00, splash: 0.08, stick: 1.00 }
+  ];
+
+  var PALETTES = [
+    { name: '霓虹', back: [4, 7, 18],   edge: [12, 26, 90],   stops: [[0, [20, 74, 230]], [0.45, [48, 170, 255]], [0.8, [140, 235, 255]], [1, [228, 255, 255]]], skirt: [10, 26, 105], foam: [235, 252, 255] },
+    { name: '熔岩', back: [14, 4, 3],   edge: [52, 10, 4],    stops: [[0, [150, 16, 5]],   [0.45, [236, 84, 10]],  [0.8, [255, 188, 52]],  [1, [255, 248, 205]]], skirt: [64, 10, 3],  foam: [255, 236, 190] },
+    { name: '极光', back: [3, 9, 8],    edge: [6, 30, 24],    stops: [[0, [8, 96, 82]],    [0.45, [22, 190, 136]], [0.8, [140, 252, 196]], [1, [236, 255, 247]]], skirt: [5, 38, 28],  foam: [230, 255, 242] },
+    { name: '牛奶', back: [18, 18, 28], edge: [40, 40, 58],   stops: [[0, [104, 104, 148]], [0.45, [170, 170, 204]], [0.8, [230, 230, 244]], [1, [255, 255, 255]]], skirt: [70, 70, 96],  foam: [255, 255, 255] }
+  ];
+
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function hash01(i) {
+    var x = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+    return x - Math.floor(x);
+  }
+
+  /* 飞溅粒子（世界坐标，像素/秒） */
+  function Splash(x, y, vx, vy, r, life) {
+    this.x = x; this.y = y; this.vx = vx; this.vy = vy;
+    this.r = r; this.life = life; this.maxLife = life;
+    this.lx = x; this.ly = y;
+  }
+
+  /* =============================================================
+   *  FluidSim
+   *  opts = { W, H, cell, surface, pour }
+   * ============================================================= */
+  function FluidSim(opts) {
+    var W = opts.W, Hh = opts.H;
+    var cell = opts.cell || 10;
+    this.W = W; this.Hh = Hh; this.cell = cell;
+    /* 网格先按理想尺寸切，再用整数格数把每格尺寸取整 ——
+     * 保证每格水域都一样大（等面积），液面才会真正“平”。 */
+    var nx0 = Math.max(8, Math.round(W / cell));
+    var ny0 = Math.max(6, Math.round(Hh / cell));
+    this.hx = W / nx0;
+    this.hy = Hh / ny0;
+    this.nx = Math.max(6, Math.round(W / this.hx));
+    this.ny = Math.max(4, Math.round(Hh / this.hy));
+    this.hx = W / this.nx;
+    this.hy = Hh / this.ny;
+    var n = this.nx * this.ny;
+
+    this.H0 = opts.surface || Math.min(W, Hh) * 0.09;   // 平均深度（像素）
+    this.pour = opts.pour !== false ? POUR_TIME : 0;
+
+    this.H = new Float32Array(n);    // 每格水量（像素³）
+    this.Hn = new Float32Array(n);   // 临时场
+    this.L = new Float32Array(n);    // 水面高度（像素，相对池底）
+    this.Rc = new Float32Array(n);   // 每帧可流出的余量
+    this.FR = new Float32Array(n);
+    this.FL = new Float32Array(n);
+    this.FD = new Float32Array(n);
+    this.FU = new Float32Array(n);
+    this.At = new Float32Array(n);   // 换水系数
+    this.Qs = new Float32Array(n);   // 汇项
+    this.Dp = new Float32Array(n);   // 池底地形
+    this.VX = new Float32Array(n);
+    this.VY = new Float32Array(n);
+    this.mask = new Uint8Array(n);   // 初始湿区（只用于倒水动画的“底形”）
+    this.shape0 = new Float32Array(n);
+    this.wallPop = [new Float32Array(this.ny), new Float32Array(this.ny)];
+
+    this.gx = 0; this.gy = G; this.gmag = G; this.tan = 0;
+    this.mat = MATERIALS[0];
+    this.time = 0;
+    this.splashes = [];
+    this.mode = 0;
+    this.orient = 0;
+    this._ever = false;
+
+    this.x0 = 0; this.x1 = 0; this.y0 = 0; this.y1 = 0;
+    this._shape(0);
+    this._fill(false);
+  }
+
+  /* 池底地形 Dp（相对高度，像素）：
+   *   mode 0 → 四周稍高的浅碗：水自然聚在中间，摊开也不会散成一片；
+   *   mode 1 → 四周高墙 + 中间很浅的碗：液体流遍全屏。
+   * 地形只决定“水在哪里”，水面高度由体积决定。 */
+  FluidSim.prototype._shape = function (mode) {
+    this.mode = mode;
+    var nx = this.nx, ny = this.ny, Dp = this.Dp;
+    for (var j = 0; j < ny; j++) {
+      for (var i = 0; i < nx; i++) {
+        var u = (i + 0.5) / nx - 0.5, v = (j + 0.5) / ny - 0.5;
+        var d, sIn;
+        if (mode === 0) {
+          d = Math.min(1, Math.sqrt(u * u + v * v) * 2 / 0.62);
+          sIn = this.H0 * 0.9 * (1 - d * d);
+        } else {
+          d = Math.min(1, Math.max(Math.abs(u), Math.abs(v)) * 2 / 0.98);
+          sIn = this.H0 * 0.25 * (1 - d * d);
+        }
+        Dp[j * nx + i] = sIn;
+      }
+    }
+  };
+
+  /* 按地形铺水：水面下所有格子都是“湿”的（深的地方更深），体积守恒 */
+  FluidSim.prototype._fill = function (empty) {
+    var n = this.H.length, Dp = this.Dp, nx = this.nx, ny = this.ny;
+    var per = (this.W / nx) * (this.Hh / ny);                  // 每格底面积（像素²）
+    this.per = per;
+    var i;
+
+    // 求水面高度 L0：使 Σ max(0, L0 − Dp) = 目标平均深度 × 格数
+    var lo = -this.H0 * 6, hi = this.H0 * 6;
+    var cnt = 0;
+    for (i = 0; i < n; i++) cnt++;
+    var target = this.H0 * cnt;
+    for (var it = 0; it < 40; it++) {
+      var mid = (lo + hi) * 0.5, sum = 0;
+      for (i = 0; i < n; i++) { var dd = mid - Dp[i]; if (dd > 0) sum += dd; }
+      if (sum > target) hi = mid; else lo = mid;
+    }
+    var L0 = (lo + hi) * 0.5;
+
+    if (!this._fillH) this._fillH = new Float32Array(n);
+    var wetN = 0;
+    for (i = 0; i < n; i++) {
+      var depth = Math.max(0, L0 - Dp[i]);
+      this.mask[i] = depth > 1e-4 ? 1 : 0;
+      if (this.mask[i]) wetN++;
+      this._fillH[i] = depth * per;
+      this.H[i] = empty ? (this.mask[i] ? 0.3 * per * 0.02 : 0) : this._fillH[i];
+      this.VX[i] = 0; this.VY[i] = 0;
+    }
+    /* 设计水量 = 湿格数 × H0 × 格面积：
+     * 湿区平均深度正好是 H0，stat.vol / per 也恰好是 wetN × H0，便于核对。 */
+    this.wet0 = wetN;
+    this.V0 = wetN * this.H0 * per;
+    if (!empty) {
+      var vol0 = 0;
+      for (i = 0; i < n; i++) vol0 += this.H[i];
+      var sc = vol0 > 0 ? this.V0 / vol0 : 1;
+      for (i = 0; i < n; i++) { this.H[i] *= sc; this._fillH[i] *= sc; }
+    }
+    this.wallPop[0].fill(0); this.wallPop[1].fill(0);
+    this.splashes.length = 0;
+  };
+  FluidSim.prototype.setMaterial = function (idx) {
+    this.mat = MATERIALS[clamp(idx | 0, 0, MATERIALS.length - 1)];
+  };
+
+  FluidSim.prototype.reset = function (mode, animate) {
+    this._shape(mode | 0);
+    this._fill(!!animate);
+    this.pour = animate ? POUR_TIME : 0;
+    this.time = 0;
+  };
+
+  /* “湿/干”阈值 */
+  FluidSim.prototype.lvl = function () { return 1e-3; };
+
+  /* =============================================================
+   *  主步进
+   * ============================================================= */
+  /* 重力合成：① 带投影的重力（devicemotion）里“屏幕朝上/朝下”的竖直分量
+   *   是 g.z；如果屏幕平放、g.z 接近 −9.8，说明手机正面朝上，
+   *   “屏幕上的下”其实不是物理上的低处，此时把屏幕内分量归零，
+   *   流体就静静躺在中间（跟真机一致）。正面朝下时才是“屏幕下 = 地面”。 */
+  FluidSim.prototype._screenGravity = function (gx, gy, gz) {
+    if (typeof gz !== 'number' || !isFinite(gz)) return [gx, gy];
+    var frac = clamp(-gz / G, 0, 1);              // 1 = 正面朝上，0 = 正面朝下
+    var f = 1 - 0.992 * frac;                       // 朝上时屏幕内重力只留 3%
+    return [gx * f, gy * f];
+  };
+
+  FluidSim.prototype.step = function (dt, gx, gy, gz) {
+    dt = clamp(dt, 1e-3, 1 / 30);
+    this.time += dt;
+
+    var gg = this._screenGravity(gx, gy, gz);
+    gx = gg[0]; gy = gg[1];
+
+    // —— 屏幕方向映射：竖屏时画面旋转 90°，重力的“下”是屏幕左右 ——
+    var sgx = gx, sgy = gy;
+    if (this.orient === 1) { sgx = gy; sgy = -gx; }
+    else if (this.orient === 3) { sgx = -gy; sgy = gx; }
+    gx = sgx; gy = sgy;
+
+    // —— 重力低通滤波（60ms），但保留剧烈甩动 ——
+    if (!this._ever) { this._ever = true; this.gx = gx; this.gy = gy; }
+    var w = 1 - Math.exp(-15 * dt);
+    this._gpx0 = this.gx; this._gpy0 = this.gy;
+    this.gx += (gx - this.gx) * w;
+    this.gy += (gy - this.gy) * w;
+    var gm = Math.sqrt(this.gx * this.gx + this.gy * this.gy);
+    this.gmag = gm;
+    var frac = clamp(gm / G, 0, 1);
+    this.tan = frac / Math.sqrt(Math.max(1e-4, 1 - 0.72 * frac * frac));
+
+    var n = this.H.length, i;
+
+    // —— 倒水动画：按池底地形缓缓注水 ——
+    if (this.pour > 0) {
+      this.pour -= dt;
+      var p = clamp(1 - this.pour / POUR_TIME, 0, 1);
+      var e = 1 - Math.pow(1 - p, 2.2);
+      for (i = 0; i < n; i++) {
+        var tgt = this._fillH ? this._fillH[i] * e : 0;
+        if (this.H[i] < tgt) this.H[i] = tgt;
+      }
+      if (this.pour <= 0) {
+        this.pour = 0;
+        for (i = 0; i < n; i++) this.H[i] = this._fillH ? this._fillH[i] : 0;
+      }
+    }
+
+    // —— 猛甩的冲击：给液体一个顺重力方向的初速度 ——
+    var dgx = this.gx - (this._gpx0 || 0), dgy = this.gy - (this._gpy0 || 0);
+    var jolt = Math.sqrt(dgx * dgx + dgy * dgy);
+    if (jolt > 3.5) {
+      var jv = Math.min(140, jolt * 8);
+      for (i = 0; i < n; i++) {
+        if (this.H[i] <= this.lvl()) continue;
+        this.VX[i] += dgx / jolt * jv;
+        this.VY[i] += dgy / jolt * jv;
+      }
+    }
+
+    this._flow(dt);
+    this._shore(dt);
+    this._particles(dt);
+    this._stabilize();
+    return this;
+  };
+
+  /* =============================================================
+  /* =============================================================
+   *  ① 水面 → ② 输运：坡度扩散（抹平）+ 平流（整体搬家）
+   *
+   *  连续方程 div v = 0 意味着“水不能被压缩”，于是：
+   *    · 扩散项（水面差驱动）——把水抹平、维持水深，让一滩水有体积，但
+   *      它**不会搬动任何质量**（环形求和为零），只是把水摊开；
+   *    · 平流项（倾斜驱动）——以速度 v 整体把水推向低处，这才是
+   *      “倾斜 → 水流到边上”的来源。
+   *  两项都按格子水量严格截断：不会有负水深，体积精确守恒
+   *  （飞溅带走的粒子另计）。
+   *
+   *  倾斜平流速度：v = TAN_K · sin(倾角) · 材质灵敏度（像素/秒），
+   *  方向沿重力的屏幕分量；手机平放时自洽为 0，所以画面静止。
+   * ============================================================= */
+  FluidSim.prototype._flow = function (dt) {
+    var nx = this.nx, ny = this.ny, H = this.H, Hn = this.Hn, L = this.L, Rc = this.Rc;
+    var VX = this.VX, VY = this.VY;
+    var mat = this.mat, per = this.per;
+    var i, j, k;
+
+    var gmag = Math.max(1e-3, this.gmag);
+    var kx = this.gx / gmag, ky = this.gy / gmag;               // 单位重力方向
+    var frac = clamp(gmag / G, 0, 1);
+    /* 平流速度：坡度越大流得越快（0 平放 → 不动） */
+    var ADV = 110 * frac * mat.sw;
+    var flat = Math.abs(this.gy) >= Math.abs(this.gx);           // 重力主要在屏幕下方 = 平放
+    if (flat) ADV *= 0.25;                     // 平放时只轻微推移，别把水全倒到屏幕上边
+    var vx0 = ADV * kx, vy0 = ADV * ky;
+    var TAN = 1.0 * mat.sw;                                    // 表面扩散强度
+    /* 单格容量：容器壁能撑住的液面坡度，超过就让前沿“停住 + 溅出来” */
+    var capH = per * (this.H0 * 1.05 + 4);
+
+    // 水面 = 水深 + 坡度（低处水面更高，水面差驱动“抹平”）
+    var slopeX = frac * kx * this.hx * 4, slopeY = frac * ky * this.hy * 4;
+    for (j = 0; j < ny; j++) {
+      for (i = 0; i < nx; i++) {
+        k = j * nx + i;
+        H[k] = H[k] > 0 ? H[k] : 0;
+        var d = H[k] / per;
+        L[k] = d - slopeX * (i - nx * 0.5) / nx * TAN - slopeY * (j - ny * 0.5) / ny * TAN;
+        Rc[k] = H[k];
+      }
+    }
+    Hn.set(H);
+
+    /* —— ③ 平流：界面通量 = 上游水量 × 速度 × dt（CFL 截断）—— */
+    var cSub = Math.min(1, ADV * dt / Math.min(this.hx, this.hy));
+    var steps = Math.max(1, Math.ceil(cSub / 0.5));             // 保证每步 ≤ 0.5 格
+    var fx = vx0 * dt / steps / this.hx, fy = vy0 * dt / steps / this.hy;
+    for (var s = 0; s < steps; s++) {
+      if (fx > 0) {
+        for (j = 0; j < ny; j++) {
+          for (i = nx - 2; i >= 0; i--) {                        // 从高到低扫，避免重复搬运
+            k = j * nx + i;
+            var m = Math.min(Hn[k] * fx, Hn[k] * 0.5, capH - Hn[k + 1]);
+            if (m > 0) { Hn[k] -= m; Hn[k + 1] += m; }
+          }
+        }
+      } else if (fx < 0) {
+        for (j = 0; j < ny; j++) {
+          for (i = 1; i < nx; i++) {
+            k = j * nx + i;
+            var m2 = Math.min(Hn[k] * -fx, Hn[k] * 0.5, capH - Hn[k - 1]);
+            if (m2 > 0) { Hn[k] -= m2; Hn[k - 1] += m2; }
+          }
+        }
+      }
+      if (fy > 0) {
+        for (j = ny - 2; j >= 0; j--) {
+          for (i = 0; i < nx; i++) {
+            k = j * nx + i;
+            var m3 = Math.min(Hn[k] * fy, Hn[k] * 0.5, capH - Hn[k + nx]);
+            if (m3 > 0) { Hn[k] -= m3; Hn[k + nx] += m3; }
+          }
+        }
+      } else if (fy < 0) {
+        for (j = 1; j < ny; j++) {
+          for (i = 0; i < nx; i++) {
+            k = j * nx + i;
+            var m4 = Math.min(Hn[k] * -fy, Hn[k] * 0.5, capH - Hn[k - nx]);
+            if (m4 > 0) { Hn[k] -= m4; Hn[k - nx] += m4; }
+          }
+        }
+      }
+    }
+    H.set(Hn);
+
+    /* —— ② 抹平：水面差驱动的对称扩散（严格守恒，同样受容量限制）—— */
+    var f = Math.min(0.22, dt * 60 * 0.22) * TAN;
+    for (j = 0; j < ny; j++) {
+      for (i = 0; i < nx - 1; i++) {
+        k = j * nx + i;
+        var diff = L[k] - L[k + 1];
+        if (diff === 0) continue;
+        var amt = diff * f * per;
+        if (amt > 0) amt = Math.min(amt, Rc[k], capH - H[k + 1]);
+        else amt = Math.max(amt, -Rc[k + 1], H[k] - capH);
+        if (amt === 0) continue;
+        H[k] -= amt; H[k + 1] += amt;
+        if (amt > 0) Rc[k] -= amt; else Rc[k + 1] += amt;
+      }
+    }
+    for (k = 0; k < H.length; k++) Rc[k] = H[k];
+    for (j = 0; j < ny - 1; j++) {
+      for (i = 0; i < nx; i++) {
+        k = j * nx + i;
+        var diffY = L[k] - L[k + nx];
+        if (diffY === 0) continue;
+        var amtY = diffY * f * per;
+        if (amtY > 0) amtY = Math.min(amtY, Rc[k], capH - H[k + nx]);
+        else amtY = Math.max(amtY, -Rc[k + nx], H[k] - capH);
+        if (amtY === 0) continue;
+        H[k] -= amtY; H[k + nx] += amtY;
+        if (amtY > 0) Rc[k] -= amtY; else Rc[k + nx] += amtY;
+      }
+    }
+
+    // 速度场（渲染 / 墙飞溅用）：平流速度 + 坡度推的速度
+    var damp = Math.exp(-mat.drag * dt);
+    for (k = 0; k < H.length; k++) {
+      if (H[k] <= 0) { VX[k] = 0; VY[k] = 0; continue; }
+      var vx = (VX[k] + vx0 * dt * 60) * damp;
+      var vy = (VY[k] + vy0 * dt * 60) * damp;
+      var sp = Math.sqrt(vx * vx + vy * vy);
+      if (sp > MAX_V) { vx *= MAX_V / sp; vy *= MAX_V / sp; }
+      VX[k] = H[k] > 0 ? vx : 0;
+      VY[k] = H[k] > 0 ? vy : 0;
+    }
+  };
+
+
+  /* =============================================================
+   *  硬墙：撞墙吸收法向速度、墙根堆高、溅起水花
+   * ============================================================= */
+  FluidSim.prototype._shore = function (dt) {
+    var nx = this.nx, ny = this.ny, VX = this.VX, VY = this.VY, H = this.H, mat = this.mat;
+    var bounce = -mat.rest * 0.9;
+    var decay = Math.exp(-dt * 4);
+    var per = this.per;
+    for (var j = 0; j < ny; j++) {
+      var kL = j * nx, kR = j * nx + nx - 1;
+      // 撞左墙
+      if (VX[kL] < -2) {
+        var vn = -VX[kL];
+        this.wallPop[0][j] = Math.min(10, this.wallPop[0][j] + vn * dt * 2);
+        if (vn > 6) this._emitWall(kL, -1, vn, j);
+        VX[kL] = vn * bounce;
+      } else if (VX[kL] < 0) VX[kL] = 0;
+      // 撞右墙
+      if (VX[kR] > 2) {
+        var vp = VX[kR];
+        this.wallPop[1][j] = Math.min(10, this.wallPop[1][j] + vp * dt * 2);
+        if (vp > 6) this._emitWall(kR, 1, vp, j);
+        VX[kR] = -vp * bounce;
+      } else if (VX[kR] > 0) VX[kR] = 0;
+      // 堆高：从旁边一格挪一点水到墙根（体积守恒）
+      if (this.wallPop[0][j] > 0.02) this._pile(kL, this.wallPop[0][j] * 0.004, nx);
+      if (this.wallPop[1][j] > 0.02) this._pile(kR, this.wallPop[1][j] * 0.004, nx);
+      this.wallPop[0][j] *= decay;
+      this.wallPop[1][j] *= decay;
+    }
+    // 上下墙：软一点
+    var rr = mat.rest * 0.7;
+    for (var i = 0; i < nx; i++) {
+      var kT = i, kB = (ny - 1) * nx + i;
+      if (VY[kT] < 0) VY[kT] = -VY[kT] * rr;
+      if (VY[kB] > 0) VY[kB] = -VY[kB] * rr;
+    }
+    void H; void per;
+  };
+
+  FluidSim.prototype._pile = function (k, amount, nx) {
+    var H = this.H;
+    var dir = (k % nx === 0) ? 1 : -1;
+    var nb = k + dir;
+    if (nb < 0 || nb >= H.length) return;
+    if (H[k] <= this.lvl() || H[nb] <= this.lvl()) return;
+    var amt = Math.min(amount * 0.5, H[nb] * 0.05);
+    H[nb] -= amt; H[k] += amt;
+  };
+
+  /* 撞墙飞溅：一簇粒子朝屏幕内抛出 */
+  FluidSim.prototype._emitWall = function (k, outSign, vn, j) {
+    var mat = this.mat;
+    var x0 = outSign < 0 ? 1.5 : this.W - 1.5;
+    var y0 = (j + 0.5) * this.hy;
+    var count = Math.min(10, 1 + Math.floor((vn - 6) * 0.5 * (0.4 + mat.splash)));
+    if (count <= 0) return;
+    var seed = this.time * 913 + j * 41.3 + (outSign + 2) * 7.7 + vn * 3.1;
+    for (var c = 0; c < count; c++) {
+      var a = hash01(seed + c * 3.17);
+      var b = hash01(seed * 1.7 - c * 5.31);
+      var d = hash01(seed * 0.7 + c * 9.13);
+      var sp = clamp(vn * 45 * (0.4 + mat.splash), 30, 520);
+      this.splashes.push(new Splash(
+        x0 + (d - 0.5) * 5,
+        y0 + (b - 0.5) * (this.hy * 1.5),
+        -outSign * sp * (0.25 + 0.6 * a),
+        (b - 0.45) * sp * 0.9,
+        0.8 + a * 2.0,
+        0.4 + d * 0.6
+      ));
+    }
+  };
+
+  /* =============================================================
+   *  飞溅粒子
+   * ============================================================= */
+  FluidSim.prototype._particles = function (dt) {
+    var ps = this.splashes, nx = this.nx, ny = this.ny;
+    var H = this.H, mat = this.mat, lv = this.lvl();
+    var drag = Math.exp(-1.1 * dt);
+    var g = G * PXM;
+    var stick = mat.stick;
+    var out = 0, n0 = ps.length;
+    for (var q = 0; q < n0; q++) {
+      var p = ps[q];
+      p.life -= dt;
+      if (p.life <= 0) continue;
+      p.lx = p.x; p.ly = p.y;
+      p.vx += this.gx * g * dt;
+      p.vy += this.gy * g * dt;
+      p.vx *= drag; p.vy *= drag;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+
+      if (p.x < 0) { p.x = 0; p.vx = -p.vx * 0.25; }
+      else if (p.x > this.W) { p.x = this.W; p.vx = -p.vx * 0.25; }
+      if (p.y < 0) { p.y = 0; p.vy = -p.vy * 0.25; }
+      else if (p.y > this.Hh) { p.y = this.Hh; p.vy = -p.vy * 0.25; }
+
+      var gi = clamp(Math.floor(p.x / this.hx), 0, nx - 1);
+      var gj = clamp(Math.floor(p.y / this.hy), 0, ny - 1);
+      var k = gj * nx + gi;
+      if (H[k] > lv) {
+        var e = Math.exp(-stick * 16 * dt);
+        p.vx *= e; p.vy *= e;
+        if (Math.sqrt(p.vx * p.vx + p.vy * p.vy) < 180 - 120 * stick) {
+          H[k] += p.r * p.r * 0.5;          // 融合回液体
+          continue;
+        }
+      }
+      if (out < 900) ps[out++] = p;
+    }
+    ps.length = out;
+  };
+
+  /* =============================================================
+   *  稳定器：数值夹紧 + 尖峰兜底 + 温和归一
+   * ============================================================= */
+  FluidSim.prototype._stabilize = function () {
+    var H = this.H, VX = this.VX, VY = this.VY, nx = this.nx;
+    var per = this.per, n = H.length, i;
+    var cap = per * (this.H0 * 12 + 200);
+    for (i = 0; i < n; i++) {
+      var h = H[i];
+      if (!isFinite(h) || h < 0) h = 0;
+      H[i] = h;
+      if (!isFinite(VX[i])) VX[i] = 0;
+      if (!isFinite(VY[i])) VY[i] = 0;
+    }
+    /* 尖峰兜底：一格超过上限时，把超出的部分均摊给四邻（体积守恒，
+     * 不是直接截掉）——真正的截断只在前一行挡住非法数值。 */
+    for (i = 0; i < n; i++) {
+      if (H[i] <= cap) continue;
+      var ex = H[i] - cap;
+      var x = i % nx, y = (i / nx) | 0;
+      var m = 0, dirs = [];
+      if (x > 0) { dirs.push(i - 1); }
+      if (x < nx - 1) { dirs.push(i + 1); }
+      if (y > 0) { dirs.push(i - nx); }
+      if (y < (n / nx | 0) - 1) { dirs.push(i + nx); }
+      if (!dirs.length) continue;
+      var share = ex / dirs.length;
+      H[i] = cap;
+      for (var q = 0; q < dirs.length; q++) H[dirs[q]] += share;
+      void m;
+    }
+    var sum = 0;
+    for (i = 0; i < n; i++) sum += H[i];
+    if (sum > 1e-6) {
+      var kf = 1 + ((this.V0 / sum) - 1) * 0.5;
+      if (!isFinite(kf)) kf = 1;
+      kf = clamp(kf, 0.98, 1.02);
+      for (i = 0; i < n; i++) H[i] *= kf;
+    }
+  };
+
+  /* =============================================================
+   *  交互
+   * ============================================================= */
+  FluidSim.prototype.poke = function (x, y, strength) {
+    strength = strength == null ? 1 : strength;
+    var nx = this.nx, ny = this.ny, H = this.H;
+    var cx = x / this.hx, cy = y / this.hy, R = 5.5;
+    for (var j = Math.max(0, Math.floor(cy - R)); j <= Math.min(ny - 1, Math.ceil(cy + R)); j++) {
+      for (var i = Math.max(0, Math.floor(cx - R)); i <= Math.min(nx - 1, Math.ceil(cx + R)); i++) {
+        var k = j * nx + i;
+        var dx = i + 0.5 - cx, dy = j + 0.5 - cy;
+        var dd = Math.sqrt(dx * dx + dy * dy);
+        if (dd > R) continue;
+        var f = Math.exp(-dd * dd / (R * R * 0.3)) * strength;
+        H[k] += f * this.per * 0.8;
+        this.VX[k] += dx * f * 6 / Math.max(dd, 0.7);
+        this.VY[k] += dy * f * 6 / Math.max(dd, 0.7);
+      }
+    }
+  };
+
+  FluidSim.prototype.blast = function (x, y, strength) {
+    strength = strength == null ? 1 : strength;
+    var nx = this.nx, ny = this.ny, H = this.H, VX = this.VX, VY = this.VY, mat = this.mat;
+    var cx = x / this.hx, cy = y / this.hy, R = 9;
+    for (var j = 0; j < ny; j++) {
+      for (var i = 0; i < nx; i++) {
+        var k = j * nx + i;
+        var dx = i + 0.5 - cx, dy = j + 0.5 - cy;
+        var dd = Math.sqrt(dx * dx + dy * dy) + 0.05;
+        var f = Math.exp(-dd * dd / (R * R * 0.6)) * strength * mat.sw;
+        if (f < 0.01) continue;
+        H[k] *= 1 - 0.4 * f;
+        VX[k] += dx / dd * 12 * f;
+        VY[k] += dy / dd * 12 * f;
+      }
+    }
+    var cnt = Math.round((10 + 36 * strength) * (0.35 + 0.65 * mat.splash));
+    for (var c = 0; c < cnt; c++) {
+      var ang = (c / cnt) * Math.PI * 2 + Math.random() * 0.5;
+      var sp = (80 + Math.random() * 190) * (0.5 + 0.5 * mat.splash) * strength;
+      this.splashes.push(new Splash(
+        x + Math.cos(ang) * 4, y + Math.sin(ang) * 4,
+        Math.cos(ang) * sp, Math.sin(ang) * sp - 20,
+        0.8 + Math.random() * 1.9, 0.6 + Math.random() * 0.9
+      ));
+    }
+  };
+
+  /* =============================================================
+   *  诊断
+   * ============================================================= */
+  FluidSim.prototype.stats = function () {
+    var n = this.H.length, vol = 0, cov = 0, mx = 0;
+    for (var i = 0; i < n; i++) {
+      vol += this.H[i];
+      if (this.H[i] > this.lvl()) cov++;
+      if (this.H[i] > mx) mx = this.H[i];
+    }
+    return {
+      vol: vol, depthMax: mx / this.per, cover: cov / n, cells: n,
+      nx: this.nx, ny: this.ny, H0: this.H0, tan: this.tan,
+      splashes: this.splashes.length, pour: this.pour
+    };
+  };
+
+  FluidSim.prototype.centroidX = function () {
+    var nx = this.nx, sx = 0, sh = 0;
+    for (var i = 0; i < this.H.length; i++) {
+      var h = this.H[i];
+      if (h < this.lvl()) continue;
+      sx += ((i % nx) + 0.5) * h; sh += h;
+    }
+    return sh > 0 ? sx / sh / nx : 0.5;
+  };
+
+  FluidSim.prototype.centroidY = function () {
+    var nx = this.nx, sy = 0, sh = 0;
+    for (var i = 0; i < this.H.length; i++) {
+      var h = this.H[i];
+      if (h < this.lvl()) continue;
+      sy += (((i / nx) | 0) + 0.5) * h; sh += h;
+    }
+    return sh > 0 ? sy / sh / this.ny : 0.5;
+  };
+
+  var api = { FluidSim: FluidSim, Splash: Splash, MATERIALS: MATERIALS, PALETTES: PALETTES, G: G, EPS_H: EPS_H, PXM: PXM };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  root.FluidCore = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+
+
+
+
+
+
+
+
+
