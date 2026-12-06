@@ -3,6 +3,20 @@
 *.log
 node_modules/
 
+# 调试脚本与截图（_ 开头的是本地验证工具，不发布）
+_*.js
+shot_*.png
+dbg.png
+final.png
+grayscale.png
+uvcheck.png
+texraw.png
+unpacked.png
+blocks.png
+texfetch.png
+fetch2.png
+depthmap.png
+
 # OS
 .DS_Store
 Thumbs.db

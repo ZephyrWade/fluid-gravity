@@ -1,6 +1,15 @@
 /* 倾斜流体 —— 离线缓存 */
-var CACHE = 'fluid-gravity-v3';
-var ASSETS = ['./', './index.html', './fluid-core.js', './app.js', './manifest.webmanifest', './icon.svg'];
+var CACHE = 'fluid-gravity-v4';
+var ASSETS = [
+  './',
+  './index.html',
+  './fluid-core.js',
+  './app.js',
+  './render3d.js',
+  './vendor/three.module.js',
+  './manifest.webmanifest',
+  './icon.svg'
+];
 
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(ASSETS); }).then(function () { return self.skipWaiting(); }));

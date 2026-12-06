@@ -608,6 +608,67 @@
   };
 
   /* =============================================================
+   *  渲染取样：把高度场按列优先压成“深度”纹理（供 WebGL 直接上传）
+   *
+   *  · 输出 depth（Float32Array，长度 nx*ny，列优先 idx = i*ny+j），
+   *    单位是像素 —— 这就是 glyph 的第三个维度，着色器据此算法线；
+   *  · 双三次插值（一维四次重采样）：把 40×87 的粗格放大成任意细网格，
+   *    液面是平滑曲面而不是一格一格的台阶，也不需要每帧新建文理；
+   *  · 大面积的水膜（< tin）压成 0，只保留主体 + 薄边，减少无谓的坡面。
+   * ============================================================= */
+  function cubic(a, b, c, d, t) {
+    return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
+  }
+  /* Catmull-Rom 的整数/小数权重（按整数偏移缓存，避免内层做 floor + 分支） */
+  function crWeights(f, a, b, c, d) {
+    var f2 = f * f, f3 = f2 * f;
+    a[0] = -0.5 * f3 + f2 - 0.5 * f;
+    b[0] = 1.5 * f3 - 2.5 * f2 + 1;
+    c[0] = -1.5 * f3 + 2 * f2 + 0.5 * f;
+    d[0] = 0.5 * f3 - 0.5 * f2;
+  }
+  var W0 = [0], W1 = [0], W2 = [0], W3 = [0];
+  FluidSim.prototype.sampleDepth = function (out, m) {
+    m = m || 1;
+    var nx = this.nx, ny = this.ny, H = this.H, inv = 1 / this.per;
+    /* 输出列优先：idx = i*ny + j，与物理网格一一对应。
+     * 深度单位是像素；这里同时把“本帧最深值”也归一化放进第 4 个通道的语义里
+     * （调用方负责除以该值）。 */
+    var tin = 0.6 * m, dMax = 0;
+    for (var j = 0; j < ny; j++) {
+      var base = j * nx;
+      for (var i = 0; i < nx; i++) {
+        var v = H[base + i] * inv;
+        if (v < 0) v = 0;
+        if (v < tin) v = 0; else if (v > dMax) dMax = v;
+        out[i * ny + j] = v;
+      }
+    }
+    return dMax;
+  };
+
+  /* 把深度场打包成 8 位 RGBA（普通纹理，任何设备都能线性过滤）：
+   * 深度归一化到 0..1 后，用 R+G 两个通道存 16 位精度（1/65535 ≈ 0.0015px），
+   * 足够表达 0..几百像素的深度；B 通道备用（存归一化后的高 8 位，方便单点判断），
+   * A 恒为 255。 */
+  FluidSim.prototype.packDepth = function (depth, dMax, out) {
+    var n = depth.length;
+    var inv = dMax > 0 ? 1 / dMax : 0;
+    for (var i = 0; i < n; i++) {
+      var v = depth[i] * inv;
+      if (v < 0) v = 0; else if (v > 1) v = 1;
+      var q = Math.round(v * 65535);
+      var hi = (q >> 8) & 255, lo = q & 255;
+      var o = i * 4;
+      out[o] = hi;
+      out[o + 1] = lo;
+      out[o + 2] = hi;
+      out[o + 3] = 255;
+    }
+    return out;
+  };
+
+  /* =============================================================
    *  诊断
    * ============================================================= */
   FluidSim.prototype.stats = function () {

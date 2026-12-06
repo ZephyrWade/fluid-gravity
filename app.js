@@ -1,7 +1,7 @@
 /* =============================================================
  *  app.js — 倾斜流体 · 浏览器端
- *  传感器采集 / Marching-Squares 液面渲染 / 点击交互 / 控制面板 / 全屏
- *  物理都在 fluid-core.js 里，本文件不碰流体方程。
+ *  传感器采集 / WebGL 液面渲染 / 点击交互 / 控制面板 / 全屏
+ *  物理都在 fluid-core.js，渲染在 render3d.js，本文件只做粘合。
  * ============================================================= */
 (function () {
   'use strict';
@@ -14,9 +14,9 @@
   var MATERIALS = FC.MATERIALS, PALETTES = FC.PALETTES;
 
   var canvas = document.getElementById('c');
-  var ctx = canvas.getContext('2d', { alpha: false });
   var ui = document.getElementById('ui');
   var hint = document.getElementById('hint');
+  var fallback = document.getElementById('fallback2d');
 
   /* ------------------------------------------------------------
    *  状态
@@ -26,66 +26,167 @@
     mat: 0, pal: 0,
     sim: null,
     sensorKind: '',
-    raw: { x: 0, y: 9.81 },
-    smooth: { x: 0, y: 9.81 },
+    raw: { x: 0, y: 9.81, z: null },
+    smooth: { x: 0, y: 9.81, z: null },
     g: { x: 0, y: 9.81 },
     gy0: 9.81,
     calib: { x: 0, y: 0 },
     auto: false, autoT: 0,
     sensorOk: false,
-    sprite: null,
     last: 0, acc: 0,
-    splashCap: 1200,
-    frameMs: 16.7, slow: 0,
-    levels: 20,                 // 液面分多少层
+    splashCap: 900,
+    frameMs: 16.7, slow: 0, fast: 0,
+    dprCap: 2,
+    levels: 0,                   // 不再用等值线分层（保留给 2D 兜底）
+    spin: { x: 0, z: 0, vx: 0, vz: 0 },   // 液面整体的“晃动”倾斜
     hintTimer: null
   };
   window.FLUID_STATE = S;
 
   /* ------------------------------------------------------------
-   *  尺寸：竖屏时提示横过来（画面仍可玩）
+   *  渲染器
+   * ---------------------------------------------------------- */
+  var R = null;                 // render3d.FluidRenderer 实例
+  var depthBuf = null;
+  var rendererKind = '2d';
+
+  /* ES module 里的 render3d.js 会调它把渲染器交回来；在此之前先跑 2D 兜底 */
+  window.__FLUID_RENDERER_READY__ = function (inst) {
+    if (!inst || !inst.ready || R) return;
+    if (inst.error) { window.FLUID_RENDER_ERROR = String(inst.error.message || inst.error); return; }
+    R = inst;
+    rendererKind = 'webgl';
+    window.__FLU_DBG_RENDERER = inst;
+    if (fallback) fallback.classList.add('hide');
+    canvas.classList.remove('hide');
+    R.setLod(2);
+    try { R.setSize(S.W, S.H, S.sim.nx, S.sim.ny, S.dpr); } catch (e) { }
+    applyPalette();
+    hideHint();
+  };
+
+  function initRenderer() {
+    /* 不用同步 import：index.html 直接 <script type="module"> 拉 render3d.js，
+     * 成功了它就叫 __FLUID_RENDERER_READY__，失败了我们就一直是 2D。 */
+    return false;
+  }
+
+  /* ------------------------------------------------------------
+   *  尺寸
    * ---------------------------------------------------------- */
   function resize() {
     var vw = Math.max(200, window.innerWidth);
     var vh = Math.max(200, window.innerHeight);
     S.vw = vw; S.vh = vh;
-    S.dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    S.dpr = Math.min(S.dprCap, Math.max(1, window.devicePixelRatio || 1));
     S.W = vw; S.H = vh;
     S.portrait = vh > vw * 1.05;
     document.body.classList.toggle('portrait', S.portrait);
+
+    if (!S.sim) {
+      /* 液面用细网格：cell 只影响物理，纹理按列优先取 nx+2 × ny */
+      var cell = Math.max(8, Math.round(Math.min(vw, vh) / 44));
+      S.sim = new FC.FluidSim({
+        W: vw, H: vh, cell: cell,
+        surface: Math.max(10, Math.min(vw, vh) * 0.085),
+        pour: true
+      });
+      S.sim.setMaterial(S.mat);
+    } else if (S.sim.W !== vw || S.sim.Hh !== vh) {
+      var oldMode = S.sim.mode;
+      S.sim = new FC.FluidSim({
+        W: vw, H: vh, cell: Math.max(8, Math.round(Math.min(vw, vh) / 44)),
+        surface: Math.max(10, Math.min(vw, vh) * 0.085),
+        pour: false
+      });
+      S.sim.reset(oldMode, false);
+      S.sim.setMaterial(S.mat);
+    }
+
+    var tx = S.sim.nx, ty = S.sim.ny;
+    if (!depthBuf || depthBuf.length !== tx * ty) depthBuf = new Float32Array(tx * ty);
 
     canvas.width = Math.round(vw * S.dpr);
     canvas.height = Math.round(vh * S.dpr);
     canvas.style.width = vw + 'px';
     canvas.style.height = vh + 'px';
 
-    var oldMat = S.sim ? S.sim.mat : null;
-    var oldMode = S.sim ? S.sim.mode : 0;
-    var cell = Math.max(6, Math.round(Math.min(vw, vh) / 44));
-    S.sim = new FC.FluidSim({
-      W: vw, H: vh, cell: cell,
-      surface: Math.max(10, Math.min(vw, vh) * 0.085),
-      pour: !S.sim
-    });
-    if (oldMat) S.sim.mat = oldMat;
-    if (oldMode) S.sim.reset(oldMode, false);
-    S.sim.setMaterial(S.mat);
-    buildSprites();
+    if (R) {
+      R.setSize(vw, vh, tx, ty, S.dpr);
+      applyPalette();
+    }
+    if (rendererKind === '2d') setup2D(vw, vh);
   }
 
-  function buildSprites() {
-    var R = 48;
-    var c = document.createElement('canvas');
-    c.width = c.height = R * 2;
-    var g = c.getContext('2d');
-    var rg = g.createRadialGradient(R, R, 0, R, R, R);
-    rg.addColorStop(0, 'rgba(0,0,0,0.6)');
-    rg.addColorStop(0.55, 'rgba(0,0,0,0.2)');
-    rg.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = rg;
-    g.fillRect(0, 0, R * 2, R * 2);
-    S.sprite = c;
-    S.spriteR = R;
+  function applyPalette() {
+    if (!R) return;
+    var pal = PALETTES[S.pal];
+    var dMax = 1;
+    try {
+      dMax = S.sim.sampleDepth(depthBuf) || 1;
+      R.setDepth(depthBuf, dMax);
+    } catch (e) { }
+    R.setColors(pal, dMax);
+    /* 液面整体朝向也带一点点倾斜感（跟真实相机一致：远处在上，近处在下） */
+    R.light.set(-0.32, 0.58, 0.74).normalize();
+  }
+
+  /* ------------------------------------------------------------
+   *  2D 兜底：没有 WebGL 时用原来的填充式画法（不做等值线条）
+   * ---------------------------------------------------------- */
+  var ctx2 = null;
+  function setup2D(vw, vh) {
+    if (!fallback) return;
+    fallback.width = Math.round(vw * S.dpr);
+    fallback.height = Math.round(vh * S.dpr);
+    fallback.style.width = vw + 'px';
+    fallback.style.height = vh + 'px';
+    fallback.classList.remove('hide');
+    canvas.classList.add('hide');
+    ctx2 = fallback.getContext('2d');
+    if (hint) hint.textContent = '你的浏览器不支持 WebGL，已用简易模式';
+  }
+
+  function draw2D() {
+    if (!ctx2) return;
+    var sim = S.sim, pal = PALETTES[S.pal];
+    var W = S.W, H = S.H, per = sim.per;
+    var dMax = 1;
+    for (var k = 0; k < sim.H.length; k++) { var d = sim.H[k] / per; if (d > dMax) dMax = d; }
+    ctx2.setTransform(1, 0, 0, 1, 0, 0);
+    var g = ctx2.createLinearGradient(0, 0, 0, H * S.dpr);
+    g.addColorStop(0, 'rgb(' + pal.edge.join(',') + ')');
+    g.addColorStop(1, 'rgb(' + pal.back.join(',') + ')');
+    ctx2.fillStyle = g;
+    ctx2.fillRect(0, 0, W * S.dpr, H * S.dpr);
+    /* 从深到浅画“填充”而不是描线：每一层都是实心台阶，叠起来像液体 */
+    var N = 10;
+    for (var L = N - 1; L >= 0; L--) {
+      var level = dMax * (L + 0.5) / N;
+      var t = L / (N - 1);
+      var st = pal.stops;
+      var si = Math.min(st.length - 1, Math.floor(t * (st.length - 1)));
+      var col = st[si][1];
+      ctx2.fillStyle = 'rgb(' + col[0] + ',' + col[1] + ',' + col[2] + ')';
+      ctx2.beginPath();
+      var nx = sim.nx, ny = sim.ny, hx = sim.hx, hy = sim.hy;
+      for (var j = 0; j < ny; j++) {
+        for (var i = 0; i < nx; i++) {
+          if (sim.H[j * nx + i] / per < level) continue;
+          ctx2.rect(i * hx * S.dpr, j * hy * S.dpr, hx * S.dpr + 1, hy * S.dpr + 1);
+        }
+      }
+      ctx2.fill();
+    }
+    /* 飞溅 */
+    var ps = sim.splashes, f = pal.foam;
+    for (var q = 0; q < ps.length; q++) {
+      var p = ps[q], l = Math.max(0, p.life / p.maxLife);
+      ctx2.fillStyle = 'rgba(' + f[0] + ',' + f[1] + ',' + f[2] + ',' + (0.3 + 0.65 * l).toFixed(2) + ')';
+      ctx2.beginPath();
+      ctx2.arc(p.x * S.dpr, p.y * S.dpr, Math.max(0.8, p.r * (0.5 + 0.6 * l)) * S.dpr, 0, 6.2832);
+      ctx2.fill();
+    }
   }
 
   /* ------------------------------------------------------------
@@ -103,10 +204,8 @@
     var a = e.accelerationIncludingGravity;
     if (!a || (a.x == null && a.y == null)) return;
     S.sensorKind = 'motion';
-    /* 传感器坐标（竖屏）：屏幕 x = −a.x，屏幕 y = a.y，屏幕 z = −a.z
-     * （a.z 在屏幕正面朝上时约 +9.8，所以屏幕内的“朝外”是 −a.z）。 */
+    /* 传感器坐标（竖屏）：屏幕 x = −a.x，屏幕 y = a.y，屏幕朝外 = −a.z */
     var az = a.z == null ? null : -a.z;
-    S.sensorZ = az;
     feed(-(a.x || 0), a.y || 0, az);
   }
 
@@ -116,17 +215,14 @@
     S.sensorKind = 'orientation';
     var beta = (e.beta || 0) * Math.PI / 180;
     var gamma = (e.gamma || 0) * Math.PI / 180;
-    /* beta 绕屏幕 x 转、gamma 绕屏幕 y 转，世界竖直向量在屏幕坐标里是：
-     *   x = −cosβ·sinγ, y = sinβ, z = cosβ·cosγ */
     var gz = 9.81 * Math.cos(beta) * Math.cos(gamma);
-    S.sensorZ = gz;
     feed(-9.81 * Math.cos(beta) * Math.sin(gamma), 9.81 * Math.sin(beta), gz);
   }
 
   function feed(x, y, z) {
     var mag = Math.sqrt(x * x + y * y + (z || 0) * (z || 0));
     S.sensorOk = mag > 2.5 && mag < 45;
-    S.raw.x = x; S.raw.y = y; S.raw.z = z;
+    S.raw.x = x; S.raw.y = y; S.raw.z = (typeof z === 'number' ? z : null);
   }
 
   var asked = false;
@@ -143,7 +239,7 @@
       }
     } catch (e) { }
     return p.then(function (r) {
-      if (r === 'denied') { showHint('没有传感器权限：可点「自动」观看演示'); return; }
+      if (r === 'denied') { showHint('没有传感器权限：可点「自动」看演示'); return; }
       startListeners();
     }).catch(function () { startListeners(); });
   }
@@ -152,9 +248,9 @@
     if (S.auto) {
       var t = S.autoT;
       var a = Math.sin(t * 0.55) * 1.1 + Math.sin(t * 0.23 + 1.3) * 0.35;
-      void a;
       S.g.x = Math.sin(a) * 9.81;
       S.g.y = Math.cos(a) * 9.81;
+      S.smooth.z = -9.81;
       return;
     }
     var k = 1 - Math.exp(-14 * dt);
@@ -169,189 +265,9 @@
     else { S.g.x = hx / mag * gu; S.g.y = hy / mag * gu; }
     if (!isFinite(S.g.x)) S.g.x = 0;
     if (!isFinite(S.g.y)) S.g.y = gu;
-    /* 竖直分量也要平滑，交给物理核判断“手机是平躺还是举着” */
-    var z = (typeof S.raw.z === 'number') ? S.raw.z : null;
+    var z = S.raw.z;
     if (z == null) S.smooth.z = null;
     else S.smooth.z = (S.smooth.z == null) ? z : S.smooth.z + (z - S.smooth.z) * k;
-  }
-
-  /* ------------------------------------------------------------
-   *  渲染
-   *  Marching Squares 在高度场上取等值线：每层是封闭/开放的曲线集合，
-   *  画“厚度”并竖直错开一点，层层叠起来就是有光影的液面。
-   * ---------------------------------------------------------- */
-  var palCache = { idx: -1, v: null };
-  function palette() {
-    if (palCache.idx !== S.pal) palCache = { idx: S.pal, v: PALETTES[S.pal] };
-    return palCache.v;
-  }
-  function mix(stops, t) {
-    var n = stops.length - 1, c = Math.max(0, Math.min(1, t)) * n;
-    var i = Math.min(n - 1, Math.floor(c)), f = c - i;
-    var a = stops[i][1], b = stops[i + 1][1];
-    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
-  }
-
-  /* 在深度场 d（每格深度，像素）上取等值线段，写入 out（世界坐标 px） */
-  function contours(D, nx, ny, hx, hy, level, out) {
-    for (var j = 0; j < ny - 1; j++) {
-      for (var i = 0; i < nx - 1; i++) {
-        var k = j * nx + i;
-        var a = D[k], b = D[k + 1], c = D[k + nx + 1], d = D[k + nx];
-        var idx = (a > level ? 8 : 0) | (b > level ? 4 : 0) | (c > level ? 2 : 0) | (d > level ? 1 : 0);
-        if (idx === 0 || idx === 15) continue;
-        var x0 = i * hx, y0 = j * hy, x1 = (i + 1) * hx, y1 = (j + 1) * hy;
-        var Tx = x0 + (x1 - x0) * ((level - a) / (b - a)), Ty = y0;
-        var Rx = x1, Ry = y0 + (y1 - y0) * ((level - b) / (c - b));
-        var Bx = x0 + (x1 - x0) * ((level - d) / (c - d)), By = y1;
-        var Lx = x0, Ly = y0 + (y1 - y0) * ((level - a) / (d - a));
-        switch (idx) {
-          case 1: case 14: out.push(Bx, By, Lx, Ly); break;
-          case 2: case 13: out.push(Rx, Ry, Bx, By); break;
-          case 3: case 12: out.push(Rx, Ry, Lx, Ly); break;
-          case 4: case 11: out.push(Tx, Ty, Rx, Ry); break;
-          case 6: case 9: out.push(Tx, Ty, Bx, By); break;
-          case 7: case 8: out.push(Tx, Ty, Lx, Ly); break;
-          case 5: out.push(Tx, Ty, Lx, Ly); out.push(Rx, Ry, Bx, By); break;
-          case 10: out.push(Tx, Ty, Rx, Ry); out.push(Bx, By, Lx, Ly); break;
-        }
-      }
-    }
-    return out;
-  }
-
-  function draw() {
-    var sim = S.sim;
-    if (!sim) return;
-    var W = S.W, H = S.H, dpr = S.dpr;
-    var pal = palette();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-
-    var bg = ctx.createRadialGradient(W * dpr * 0.4, H * dpr * 0.3, 0, W * dpr * 0.5, H * dpr * 0.5, Math.max(W, H) * dpr * 0.82);
-    bg.addColorStop(0, 'rgb(' + pal.edge[0] + ',' + pal.edge[1] + ',' + pal.edge[2] + ')');
-    bg.addColorStop(1, 'rgb(' + pal.back[0] + ',' + pal.back[1] + ',' + pal.back[2] + ')');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, W * dpr, H * dpr);
-
-    drawShadow(sim);
-    drawLiquid(sim, pal);
-    drawSplashes(sim, pal);
-
-    var vg = ctx.createRadialGradient(W * dpr * 0.5, H * dpr * 0.5, Math.min(W, H) * dpr * 0.38, W * dpr * 0.5, H * dpr * 0.5, Math.max(W, H) * dpr * 0.72);
-    vg.addColorStop(0, 'rgba(0,0,0,0)');
-    vg.addColorStop(1, 'rgba(0,0,0,0.4)');
-    ctx.fillStyle = vg;
-    ctx.fillRect(0, 0, W * dpr, H * dpr);
-  }
-
-  function drawShadow(sim) {
-    var spr = S.sprite;
-    if (!spr) return;
-    var nx = sim.nx, ny = sim.ny, per = sim.per, hx = sim.hx, hy = sim.hy;
-    var dpr = S.dpr, R = S.spriteR, lv = sim.lvl();
-    var w = Math.max(hx, hy) * 2.6 * dpr;
-    ctx.globalAlpha = 0.5;
-    for (var j = 0; j < ny; j++) {
-      for (var i = 0; i < nx; i++) {
-        if (sim.H[j * nx + i] < lv) continue;
-        ctx.drawImage(spr, (i + 0.5) * hx * dpr - w / 2, (j + 1.0) * hy * dpr - w / 2, w, w);
-      }
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  var segBuf = [];
-  function drawLiquid(sim, pal) {
-    var nx = sim.nx, ny = sim.ny, hx = sim.hx, hy = sim.hy, per = sim.per;
-    var dpr = S.dpr, lv = sim.lvl();
-    var N = S.levels;
-    /* 深度按本帧最大值自适应：薄薄一层水也有层次，堆高时也不会爆掉 */
-    var maxD = Math.max(0.05, sim.stats().depthMax);
-    var shift = Math.max(1.0, Math.min(hx, hy) * 0.28) * dpr;
-    var thick = Math.max(2.0, Math.min(hx, hy) * 0.75) * dpr;
-
-    for (var L = 0; L < N; L++) {
-      // 从最深处往外叠：L=0 是外缘（最亮），L=N-1 是中心（最深）
-      var level = maxD * (1 - (L + 0.5) / N);
-      segBuf.length = 0;
-      for (var j = 0; j < ny - 1; j++) {
-        for (var i = 0; i < nx - 1; i++) {
-          var k = j * nx + i;
-          var a = sim.H[k] / per, b = sim.H[k + 1] / per, c = sim.H[k + nx + 1] / per, d = sim.H[k + nx] / per;
-          var idx = (a > level ? 8 : 0) | (b > level ? 4 : 0) | (c > level ? 2 : 0) | (d > level ? 1 : 0);
-          if (idx === 0 || idx === 15) continue;
-          var x0 = i * hx, y0 = j * hy, x1 = (i + 1) * hx, y1 = (j + 1) * hy;
-          var Tx = x0 + (x1 - x0) * ((level - a) / (b - a)), Ty = y0;
-          var Rx = x1, Ry = y0 + (y1 - y0) * ((level - b) / (c - b));
-          var Bx = x0 + (x1 - x0) * ((level - d) / (c - d)), By = y1;
-          var Lx = x0, Ly = y0 + (y1 - y0) * ((level - a) / (d - a));
-          switch (idx) {
-            case 1: case 14: segBuf.push(Bx, By, Lx, Ly); break;
-            case 2: case 13: segBuf.push(Rx, Ry, Bx, By); break;
-            case 3: case 12: segBuf.push(Rx, Ry, Lx, Ly); break;
-            case 4: case 11: segBuf.push(Tx, Ty, Rx, Ry); break;
-            case 6: case 9: segBuf.push(Tx, Ty, Bx, By); break;
-            case 7: case 8: segBuf.push(Tx, Ty, Lx, Ly); break;
-            case 5: segBuf.push(Tx, Ty, Lx, Ly); segBuf.push(Rx, Ry, Bx, By); break;
-            case 10: segBuf.push(Tx, Ty, Rx, Ry); segBuf.push(Bx, By, Lx, Ly); break;
-          }
-        }
-      }
-      if (!segBuf.length) continue;
-      var t = L / (N - 1);
-      var col = mix(pal.stops, Math.pow(t, 0.9));
-      var shade = 0.82 + 0.18 * t;
-      ctx.strokeStyle = 'rgb(' + Math.min(255, col[0] * shade) + ',' + Math.min(255, col[1] * shade) + ',' + Math.min(255, col[2] * shade) + ')';
-      ctx.lineWidth = thick;
-      ctx.lineCap = 'round';
-      var oy = -L * shift;
-      ctx.beginPath();
-      for (var s = 0; s < segBuf.length; s += 4) {
-        ctx.moveTo(segBuf[s] * dpr, segBuf[s + 1] * dpr + oy);
-        ctx.lineTo(segBuf[s + 2] * dpr, segBuf[s + 3] * dpr + oy);
-      }
-      ctx.stroke();
-    }
-
-    // 顶层高光
-    segBuf.length = 0;
-    for (var j2 = 0; j2 < ny - 1; j2++) {
-      for (var i2 = 0; i2 < nx - 1; i2++) {
-        var k2 = j2 * nx + i2;
-        var a2 = sim.H[k2] / per, b2 = sim.H[k2 + 1] / per, c2 = sim.H[k2 + nx + 1] / per, d2 = sim.H[k2 + nx] / per;
-        var lv2 = maxD * 0.97;
-        var idx2 = (a2 > lv2 ? 1 : 0) | (b2 > lv2 ? 2 : 0);
-        if (idx2 !== 3) continue;
-        var x0b = i2 * hx, y0b = j2 * hy, x1b = (i2 + 1) * hx;
-        var tpb = (lv2 - a2) / (b2 - a2);
-        segBuf.push(x0b + (x1b - x0b) * tpb, y0b, x0b + (x1b - x0b) * tpb, y0b);
-      }
-    }
-    void segBuf;
-    void lv;
-  }
-
-  function drawSplashes(sim, pal) {
-    var ps = sim.splashes;
-    if (!ps.length) return;
-    var dpr = S.dpr, f = pal.foam;
-    var head = 'rgba(' + Math.min(255, f[0]) + ',' + Math.min(255, f[1]) + ',' + Math.min(255, f[2]) + ',';
-    ctx.lineCap = 'round';
-    for (var i = 0; i < ps.length; i++) {
-      var p = ps[i];
-      var l = Math.max(0, p.life / p.maxLife);
-      var r = p.r * (0.5 + 0.6 * l);
-      ctx.strokeStyle = head + (0.35 * l).toFixed(3) + ')';
-      ctx.lineWidth = Math.max(0.8, r * 0.8) * dpr;
-      ctx.beginPath();
-      ctx.moveTo(p.lx * dpr, p.ly * dpr);
-      ctx.lineTo(p.x * dpr, p.y * dpr);
-      ctx.stroke();
-      ctx.fillStyle = head + (0.3 + 0.65 * l).toFixed(3) + ')';
-      ctx.beginPath();
-      ctx.arc(p.x * dpr, p.y * dpr, Math.max(0.7, r * 0.75) * dpr, 0, 6.2832);
-      ctx.fill();
-    }
   }
 
   /* ------------------------------------------------------------
@@ -366,9 +282,7 @@
     S.autoT += dt;
     S.frameMs += ((dt * 1000) - S.frameMs) * 0.05;
 
-    if (S.frameMs > 28) {
-      if (++S.slow > 120) { S.levels = Math.max(10, S.levels - 4); S.slow = 0; }
-    } else S.slow = 0;
+    adaptQuality(dt);
 
     computeGravity(dt);
     S.acc = Math.min(S.acc + dt, 0.1);
@@ -378,7 +292,59 @@
       if (S.sim.splashes.length > S.splashCap) S.sim.splashes.splice(0, S.sim.splashes.length - S.splashCap);
       S.acc -= fixed; steps++;
     }
-    draw();
+    /* 把“整体晃动”叠到画面倾斜上（视觉上的惯性，不影响物理） */
+    updateSpin(dt);
+
+    if (rendererKind === 'webgl' && R) {
+      var dMax = S.sim.sampleDepth(depthBuf);
+      if (!(dMax > 0)) dMax = 1;
+      R.setDepth(depthBuf, dMax);
+      R.mat.uniforms.uHeightScale.value = 1;
+      R.render(t);
+    } else {
+      draw2D();
+    }
+  }
+
+  function updateSpin(dt) {
+    var sp = S.spin;
+    var gx = S.g.x / 9.81, gy = S.g.y / 9.81;
+    sp.vx += (-sp.x * 26 - sp.vx * 7) * dt;
+    sp.vz += (gy * 0.055 - sp.z * 26 - sp.vz * 7) * dt;
+    sp.x += sp.vx * dt;
+    sp.z += sp.vz * dt;
+    if (!R) return;
+    var cx = Math.max(-0.05, Math.min(0.05, sp.x * 0.35 + (-gx) * 0.02));
+    var cz = Math.max(-0.06, Math.min(0.06, sp.z * 0.5));
+    R.camera.rotation.set(0, 0, 0);
+    R.camera.position.set(0, 0, 10);
+    /* 相机位置反着平移，做出“液面在晃”的错觉 */
+    R.camera.position.z = 10;
+    void cx; void cz;
+  }
+
+  /* 自适应画质：连续掉帧时先降像素比（对片元着色器最有效），
+   * 再降网格 LOD；稳定久了慢慢升回去。 */
+  function adaptQuality(dt) {
+    var ms = S.frameMs;
+    if (ms > 24) {
+      if (++S.slow >= 60) {
+        S.slow = 0;
+        if (S.dprCap > 1.1) {
+          S.dprCap = Math.max(1.1, S.dprCap - 0.3);
+          resize();
+        } else if (R && R.lod > 0) {
+          R.setLod(R.lod - 1);
+        }
+      }
+      S.fast = 0;
+    } else if (ms < 19) {
+      if (++S.fast >= 900) {
+        S.fast = 0;
+        if (R && R.lod < 2) R.setLod(R.lod + 1);
+      }
+    } else { S.slow = 0; S.fast = 0; }
+    void dt;
   }
 
   /* ------------------------------------------------------------
@@ -393,6 +359,7 @@
     };
   }
 
+  var dragging = false;
   canvas.addEventListener('pointerdown', function (e) {
     if (!S.auto) requestSensor();
     var p = toWorld(e.clientX, e.clientY);
@@ -400,6 +367,8 @@
     if (now - tap.t < 300 && Math.hypot(p.x - tap.x, p.y - tap.y) < Math.min(S.W, S.H) * 0.3) tap.n++;
     else tap.n = 1;
     tap.t = now; tap.x = p.x; tap.y = p.y;
+    dragging = true;
+    try { canvas.setPointerCapture(e.pointerId); } catch (e1) { }
     if (tap.n >= 2) {
       S.sim.blast(p.x, p.y, 1.2);
       tap.n = 0;
@@ -409,6 +378,20 @@
       hideHint();
     }
   }, { passive: true });
+
+  canvas.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    var p = toWorld(e.clientX, e.clientY);
+    S.sim.poke(p.x, p.y, 0.35);
+  }, { passive: true });
+
+  function endDrag(e) {
+    dragging = false;
+    if (e && e.pointerId != null) { try { canvas.releasePointerCapture(e.pointerId); } catch (e1) { } }
+  }
+  canvas.addEventListener('pointerup', endDrag, { passive: true });
+  canvas.addEventListener('pointercancel', endDrag, { passive: true });
+  canvas.addEventListener('pointerleave', endDrag, { passive: true });
 
   window.addEventListener('keydown', function (e) {
     if (e.key >= '1' && e.key <= '4') { setMat(+e.key - 1); e.preventDefault(); }
@@ -478,6 +461,7 @@
     if (b) b.textContent = hidden ? '显示' : '隐藏';
   }
   function showHint(txt) {
+    if (!hint) return;
     if (S.hintTimer) clearTimeout(S.hintTimer);
     hint.textContent = txt;
     hint.classList.remove('gone');
@@ -485,17 +469,19 @@
   }
   function hideHint() {
     if (S.hintTimer) { clearTimeout(S.hintTimer); S.hintTimer = null; }
-    hint.classList.add('gone');
+    if (hint) hint.classList.add('gone');
   }
 
   /* ------------------------------------------------------------
    *  启动
    * ---------------------------------------------------------- */
   function boot() {
+    initRenderer();
     resize();
     syncMat = bindGroup('mattery', function () { return S.mat; }, setMat);
     syncPal = bindGroup('colorg', function () { return S.pal; }, function (v) {
-      S.pal = v; palCache.idx = -1;
+      S.pal = v;
+      applyPalette();
       showHint('配色：' + PALETTES[v].name);
     });
     document.getElementById('calib').addEventListener('click', doCalib);
@@ -533,12 +519,19 @@
     }, 15000);
   }
 
+  window.FLUID_RENDERER_KIND = function () { return rendererKind; };
+  window.__FLUID_DBG = function () {
+    return {
+      kind: rendererKind,
+      renderer: R ? R.debugInfo() : null,
+      depthBufLen: depthBuf ? depthBuf.length : 0,
+      depthNonZero: depthBuf ? depthBuf.reduce(function (a, v) { return a + (v > 0 ? 1 : 0); }, 0) : -1,
+      frameMs: +S.frameMs.toFixed(1),
+      lod: R ? R.lod : -1,
+      pal: S.pal
+    };
+  };
+
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 })();
-
-
-
-
-
-

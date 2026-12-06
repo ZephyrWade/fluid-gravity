@@ -20,6 +20,8 @@
     font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   }
   #c { position: fixed; left: 0; top: 0; display: block; touch-action: none; }
+  #c.hide, #fallback2d.hide { display: none; }
+  #fallback2d { position: fixed; left: 0; top: 0; display: block; touch-action: none; }
 
   #hint {
     position: fixed; left: 50%; top: calc(10px + env(safe-area-inset-top, 0px));
@@ -59,9 +61,9 @@
 </head>
 <body>
 <canvas id="c"></canvas>
+<canvas id="fallback2d" class="hide"></canvas>
 
 <div id="hint">倾斜手机，让液体流下去 · 轻点顶起水包，双击溅射</div>
-
 <div id="ui">
   <div class="grp" id="mattery">
     <span class="lbl">稠度</span>
@@ -90,6 +92,17 @@
 <!-- 物理核心（同时供 Node 单元测试使用） -->
 <script src="fluid-core.js"></script>
 <script src="app.js"></script>
+<!-- 3D 渲染器是 ES module；加载成功就把实例交给 app.js，失败则保持 2D 兜底 -->
+<script type="module">
+  import { FluidRenderer } from './render3d.js';
+  try {
+    const inst = new FluidRenderer(document.getElementById('c'), {});
+    if (inst.ready) window.__FLUID_RENDERER_READY__(inst);
+    else window.FLUID_RENDER_ERROR = String((inst.error && inst.error.message) || inst.error || 'no gl');
+  } catch (e) {
+    window.FLUID_RENDER_ERROR = String((e && e.message) || e);
+  }
+</script>
 <script src="sw-register.js"></script>
 </body>
 </html>
