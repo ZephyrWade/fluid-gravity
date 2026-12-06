@@ -208,11 +208,11 @@ void main() {
    * 液体摊满全屏时绝对厚度处处接近，用绝对值判断的话整屏都会被
    * 判成"很浓"，画出来就是一块死板的蓝，一点层次都没有。 */
   vec3 bgGuess = vec3(0.008, 0.016, 0.040);
-  float clarity = smoothstep(0.05, 0.62, rel);
+  float clarity = smoothstep(0.02, 0.75, rel);
   /* 边缘厚度梯度再补一层：越靠近轮廓越透，
    * 液体才有"一汪水摊开"的边界感。 */
   float thickness = clamp(dpx / max(dRef * 0.35, 6.0), 0.0, 1.0);
-  col = mix(mix(bgGuess, col, 0.42), col, max(clarity, thickness * 0.55));
+  col = mix(mix(bgGuess, col, 0.22), col, max(clarity, thickness * 0.60));
 
   /* --- 流向高光：不再用周期条纹 ---
    * 之前这里画顺流向的 sin 条纹，无论频率调到多低，都会在液体表面
