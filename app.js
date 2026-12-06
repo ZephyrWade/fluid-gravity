@@ -50,7 +50,9 @@
   var depthBuf = null;
   var rendererKind = '2d';
 
-  /* ES module 里的 render3d.js 会调它把渲染器交回来；在此之前先跑 2D 兜底 */
+  /* ES module 里的 render3d.js 会调它把渲染器交回来；在此之前先跑 2D 兜底。
+   * 注意时序：模块可能比 boot() 早加载完（S.sim 还不存在），也可能晚于它 ——
+   * 两边都要能工作，所以这里只用“已经有的东西”，剩下的交给 resize()。 */
   window.__FLUID_RENDERER_READY__ = function (inst) {
     if (!inst || !inst.ready || R) return;
     if (inst.error) { window.FLUID_RENDER_ERROR = String(inst.error.message || inst.error); return; }
@@ -60,8 +62,15 @@
     if (fallback) fallback.classList.add('hide');
     canvas.classList.remove('hide');
     R.setLod(2);
-    try { R.setSize(S.W, S.H, S.sim.nx, S.sim.ny, S.dpr); } catch (e) { }
-    applyPalette();
+    if (S.sim && depthBuf) {
+      /* boot() 已经跑过：现在就把尺寸、纹理和配色装好 */
+      try {
+        var tx = S.sim.nx, ty = S.sim.ny;
+        if (depthBuf.length !== tx * ty) depthBuf = new Float32Array(tx * ty);
+        R.setSize(S.W, S.H, tx, ty, S.dpr);
+        applyPalette();
+      } catch (e) { }
+    }
     hideHint();
   };
 
@@ -114,6 +123,9 @@
     if (R) {
       R.setSize(vw, vh, tx, ty, S.dpr);
       applyPalette();
+      /* 渲染器接上了就把 2D 兜底画布收掉 */
+      if (fallback) fallback.classList.add('hide');
+      canvas.classList.remove('hide');
     }
     if (rendererKind === '2d') setup2D(vw, vh);
   }
