@@ -1,11 +1,13 @@
 # 本地/调试产物
 .edgeprof/
+_var/
 *.log
 node_modules/
 
 # 调试脚本与截图（_ 开头的是本地验证工具，不发布）
 _*.js
 shot_*.png
+v2_*.png
 dbg.png
 final.png
 grayscale.png

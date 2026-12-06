@@ -181,6 +181,7 @@
     }
     this.wallPop[0].fill(0); this.wallPop[1].fill(0);
     this.splashes.length = 0;
+    this.fill = 1;                       // 重置后回到基准水量
   };
   FluidSim.prototype.setMaterial = function (idx) {
     this.mat = MATERIALS[clamp(idx | 0, 0, MATERIALS.length - 1)];
@@ -295,13 +296,20 @@
     var kx = this.gx / gmag, ky = this.gy / gmag;               // 单位重力方向
     var frac = clamp(gmag / G, 0, 1);
     /* 平流速度：坡度越大流得越快（0 平放 → 不动） */
-    var ADV = 110 * frac * mat.sw;
+    var ADV = 150 * frac * mat.sw;
     var flat = Math.abs(this.gy) >= Math.abs(this.gx);           // 重力主要在屏幕下方 = 平放
     if (flat) ADV *= 0.25;                     // 平放时只轻微推移，别把水全倒到屏幕上边
     var vx0 = ADV * kx, vy0 = ADV * ky;
+    /* 贴底摩擦：速度随深度折减。薄的地方几乎贴着底拖不动，厚的地方
+     * 才真的流起来 —— 这是水流“摊开、贴地蔓延”的样子。
+     * 没有这一项，整团液体像一块胶一样整体平移，看着像沙堆。 */
+    var Href = this.H0 * 1.2;
     var TAN = 1.0 * mat.sw;                                    // 表面扩散强度
-    /* 单格容量：容器壁能撑住的液面坡度，超过就让前沿“停住 + 溅出来” */
-    var capH = per * (this.H0 * 1.05 + 4);
+    /* 单格容量：容器壁能撑住的液面坡度，超过就让前沿“停住 + 溅出来”。
+     * 必须跟着液体量一起放大 —— 固定成 H0 的常数时，水量一超过 1.2 倍
+     * 堆积处的格子就会撞上这个硬上限，通量被反复截断后数值发散
+     * （实测单格堆到 656 像素，正常只有 40 左右）。 */
+    var capH = per * (this.H0 * 1.05 + 4) * Math.max(1, this.fill || 1);
 
     // 水面 = 水深 + 坡度（低处水面更高，水面差驱动“抹平”）
     var slopeX = frac * kx * this.hx * 4, slopeY = frac * ky * this.hy * 4;
@@ -316,41 +324,55 @@
     }
     Hn.set(H);
 
-    /* —— ③ 平流：界面通量 = 上游水量 × 速度 × dt（CFL 截断）—— */
+    /* —— ③ 平流：界面通量 = 上游水量 × 速度 × dt（CFL 截断）——
+     * 每个界面的速度按上游几格的深度分别打折：湿的地方快，快干的地方慢。
+     * 这就是“水在画面上摊开”的那一半，另一半靠下面由水面差驱动的抹平。 */
     var cSub = Math.min(1, ADV * dt / Math.min(this.hx, this.hy));
     var steps = Math.max(1, Math.ceil(cSub / 0.5));             // 保证每步 ≤ 0.5 格
-    var fx = vx0 * dt / steps / this.hx, fy = vy0 * dt / steps / this.hy;
+    var fx0 = vx0 * dt / steps / this.hx, fy0 = vy0 * dt / steps / this.hy;
     for (var s = 0; s < steps; s++) {
-      if (fx > 0) {
+      if (fx0 > 0) {
         for (j = 0; j < ny; j++) {
           for (i = nx - 2; i >= 0; i--) {                        // 从高到低扫，避免重复搬运
             k = j * nx + i;
-            var m = Math.min(Hn[k] * fx, Hn[k] * 0.5, capH - Hn[k + 1]);
+            var q0 = Hn[k] / per;
+            var fr = q0 / (q0 + Href);                           // 浅水磨擦系数 0..1
+            if (fr < 0.004) continue;
+            var m = Math.min(Hn[k] * fx0 * fr, Hn[k] * 0.5, capH - Hn[k + 1]);
             if (m > 0) { Hn[k] -= m; Hn[k + 1] += m; }
           }
         }
-      } else if (fx < 0) {
+      } else if (fx0 < 0) {
         for (j = 0; j < ny; j++) {
           for (i = 1; i < nx; i++) {
             k = j * nx + i;
-            var m2 = Math.min(Hn[k] * -fx, Hn[k] * 0.5, capH - Hn[k - 1]);
+            var q1 = Hn[k] / per;
+            var fr1 = q1 / (q1 + Href);
+            if (fr1 < 0.004) continue;
+            var m2 = Math.min(Hn[k] * -fx0 * fr1, Hn[k] * 0.5, capH - Hn[k - 1]);
             if (m2 > 0) { Hn[k] -= m2; Hn[k - 1] += m2; }
           }
         }
       }
-      if (fy > 0) {
+      if (fy0 > 0) {
         for (j = ny - 2; j >= 0; j--) {
           for (i = 0; i < nx; i++) {
             k = j * nx + i;
-            var m3 = Math.min(Hn[k] * fy, Hn[k] * 0.5, capH - Hn[k + nx]);
+            var q2 = Hn[k] / per;
+            var fr2 = q2 / (q2 + Href);
+            if (fr2 < 0.004) continue;
+            var m3 = Math.min(Hn[k] * fy0 * fr2, Hn[k] * 0.5, capH - Hn[k + nx]);
             if (m3 > 0) { Hn[k] -= m3; Hn[k + nx] += m3; }
           }
         }
-      } else if (fy < 0) {
+      } else if (fy0 < 0) {
         for (j = 1; j < ny; j++) {
           for (i = 0; i < nx; i++) {
             k = j * nx + i;
-            var m4 = Math.min(Hn[k] * -fy, Hn[k] * 0.5, capH - Hn[k - nx]);
+            var q3 = Hn[k] / per;
+            var fr3 = q3 / (q3 + Href);
+            if (fr3 < 0.004) continue;
+            var m4 = Math.min(Hn[k] * -fy0 * fr3, Hn[k] * 0.5, capH - Hn[k - nx]);
             if (m4 > 0) { Hn[k] -= m4; Hn[k - nx] += m4; }
           }
         }
@@ -359,8 +381,7 @@
     H.set(Hn);
 
     /* —— ② 抹平：水面差驱动的对称扩散（严格守恒，同样受容量限制）—— */
-    var f = Math.min(0.22, dt * 60 * 0.22) * TAN;
-    for (j = 0; j < ny; j++) {
+    var f = Math.min(0.22, dt * 60 * 0.22) * TAN;    for (j = 0; j < ny; j++) {
       for (i = 0; i < nx - 1; i++) {
         k = j * nx + i;
         var diff = L[k] - L[k + 1];
@@ -666,6 +687,70 @@
       out[o + 3] = 255;
     }
     return out;
+  };
+
+  /* 速度场打包：R = 横向速度、G = 纵向速度，都以「每格每帧推了多少格」为单位，
+   * 0.5 代表静止。渲染层拿它做水面波纹和流向，画面才不是一张静态的深度图。
+   * 输出行优先（j*nx+i），与深度纹理一致。 */
+  FluidSim.prototype.sampleFlow = function (out) {
+    var nx = this.nx, ny = this.ny, VX = this.VX, VY = this.VY;
+    /* VX/VY 的单位是「像素/秒」。归一化到贴图的 -1..1：
+     * 取 120 px/s 作为满量程 —— 实测倾斜时网格速度约 5~40 px/s，
+     * 用这个量程才有层次。之前用 k/hx（≈0.24 每 px/s），
+     * 也就是 4 px/s 就饱和了，速度场几乎全是 ±1 的极端值，
+     * 渲染出来是一层快速平移的强条纹。 */
+    var SCALE = 120;
+    var inv = 1 / SCALE;
+    var FZ = 0.02;                               // 死区（贴图单位）
+    for (var j = 0; j < ny; j++) {
+      var row = j * nx;
+      for (var i = 0; i < nx; i++) {
+        var idx = row + i;
+        var o = idx * 4;
+        var fx = VX[idx] * inv;
+        var fy = VY[idx] * inv;
+        /* 死区：数值噪声级的残余速度（实测平放时 VY 恒为 0.33 像素/秒，
+         * 是速度阻尼累积出来的常值尾巴）不是真的流动。
+         * 不滤掉的话，渲染层会一直以为水在流，静止的水面就会被叠上波纹。 */
+        if (fx > -FZ && fx < FZ) fx = 0;
+        if (fy > -FZ && fy < FZ) fy = 0;
+        if (fx < -1) fx = -1; else if (fx > 1) fx = 1;
+        if (fy < -1) fy = -1; else if (fy > 1) fy = 1;
+        var a = Math.round((fx * 0.5 + 0.5) * 255);
+        var b = Math.round((fy * 0.5 + 0.5) * 255);
+        out[o] = a; out[o + 1] = b; out[o + 2] = 0; out[o + 3] = 255;
+      }
+    }
+    return out;
+  };
+
+  /* =============================================================
+   *  液体量：不再固定成「一滩」，可以多倒 / 倒空 / 自己涨落
+   *
+   *  fill = 相对基准水量的倍数（1 = 初始）。用等比缩放实现，
+   *  形状（地形决定的分布）不变，只是整体变厚或变薄；
+   *  超过 1 时厚的地方更厚、薄的地方更容易先干出来，
+   *  视觉上就是从"一滩"变成"一汪"。
+   * ============================================================= */
+  FluidSim.prototype.setFill = function (fill) {
+    /* 1.0 = 初始那一滩；2.0 ≈ 厚一倍。
+     * （capH 已随 fill 同比缩放，所以大好也不会把水非法堆在单格里） */
+    fill = clamp(fill, 0.15, 2.0);
+    if (!this._fillH) return this;
+    if (!(this.fill > 0)) this.fill = 1;
+    var ratio = fill / this.fill;          // 相对当前量再乘多少
+    if (!isFinite(ratio) || ratio <= 0) return this;
+    var n = this.H.length;
+    for (var i = 0; i < n; i++) this._fillH[i] *= ratio;
+    /* 倒水动画期间只改目标分布，不动当前水量（动画结束会落到 _fillH） */
+    if (this.pour <= 0) {
+      for (var j = 0; j < n; j++) this.H[j] *= ratio;
+    }
+    /* 基准体积同步变：稳定器的归一化是朝 V0 收的，
+     * 不改 V0 的话刚加的水会在接下来几秒被慢慢抽走。 */
+    this.V0 *= ratio;
+    this.fill = fill;
+    return this;
   };
 
   /* =============================================================

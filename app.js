@@ -48,7 +48,9 @@
    * ---------------------------------------------------------- */
   var R = null;                 // render3d.FluidRenderer 实例
   var depthBuf = null;
+  var flowTmp = null;           // 速度场打包输出（行优先 RGBA8）
   var rendererKind = '2d';
+  var timeT = 0;                // 渲染用时间，自增不受 now 影响
 
   /* ES module 里的 render3d.js 会调它把渲染器交回来；在此之前先跑 2D 兜底。
    * 注意时序：模块可能比 boot() 早加载完（S.sim 还不存在），也可能晚于它 ——
@@ -66,7 +68,10 @@
       /* boot() 已经跑过：现在就把尺寸、纹理和配色装好 */
       try {
         var tx = S.sim.nx, ty = S.sim.ny;
-        if (depthBuf.length !== tx * ty) depthBuf = new Float32Array(tx * ty);
+        if (depthBuf.length !== tx * ty) {
+          depthBuf = new Float32Array(tx * ty);
+          flowTmp = new Uint8Array(tx * ty * 4);
+        }
         R.setSize(S.W, S.H, tx, ty, S.dpr);
         applyPalette();
       } catch (e) { }
@@ -113,7 +118,10 @@
     }
 
     var tx = S.sim.nx, ty = S.sim.ny;
-    if (!depthBuf || depthBuf.length !== tx * ty) depthBuf = new Float32Array(tx * ty);
+    if (!depthBuf || depthBuf.length !== tx * ty) {
+      depthBuf = new Float32Array(tx * ty);
+      flowTmp = new Uint8Array(tx * ty * 4);
+    }
 
     canvas.width = Math.round(vw * S.dpr);
     canvas.height = Math.round(vh * S.dpr);
@@ -311,8 +319,16 @@
       var dMax = S.sim.sampleDepth(depthBuf);
       if (!(dMax > 0)) dMax = 1;
       R.setDepth(depthBuf, dMax);
-      R.mat.uniforms.uHeightScale.value = 1;
-      R.render(t);
+      /* 速度场：做水面波纹和流向细丝 */
+      if (flowTmp) {
+        S.sim.sampleFlow(flowTmp);
+        R.setFlow(flowTmp);
+      }
+      /* 背景光团跟着液体重心走，画面有方向感 */
+      R.setFocus(S.sim.centroidX(), S.sim.centroidY(),
+        S.g.x / 9.81, S.g.y / 9.81);
+      timeT = (timeT + dt) % 100000;
+      R.render(dt);
     } else {
       draw2D();
     }
@@ -418,7 +434,8 @@
   /* ------------------------------------------------------------
    *  UI
    * ---------------------------------------------------------- */
-  var syncMat = null, syncPal = null;
+  var syncMat = null, syncPal = null, syncFill = null;
+  var FILL_IDX = 1;             // 液体量档位：0 少 / 1 一滩 / 2 多 / 3 满
 
   function bindGroup(id, get, set) {
     var el = document.getElementById(id);
@@ -437,14 +454,29 @@
     if (S.sim) S.sim.setMaterial(v);
     showHint('材质：' + MATERIALS[v].name);
   }
+  function setFill(v) {
+    var fills = [0.55, 1.0, 1.5, 2.0];
+    var names = ['少', '一滩', '多', '满'];
+    S.fill = fills[v];
+    if (S.sim) {
+      S.sim.setFill(S.fill);
+      /* 界面加/减水时给一点轻推，让水自己滑开，比原地跳变自然 */
+      if (S.sim.poke && S.W && S.H) {
+        S.sim.poke(S.W * 0.5, S.H * 0.5, 0.05);
+      }
+    }
+    showHint('液体量：' + names[v]);
+  }
   function syncAll() {
     if (syncMat) syncMat();
     if (syncPal) syncPal();
+    if (syncFill) syncFill();
     var a = document.getElementById('autoTilt');
     if (a) a.classList.toggle('on', S.auto);
   }
   function doReset(clear) {
     S.sim.reset(clear ? 0 : 1, true);
+    if (S.fill !== 1) S.sim.setFill(S.fill);   // 重置也保留当前液体量
     showHint(clear ? '重新倒了一滩' : '整屏倒满');
   }
   function doCalib() {
@@ -496,9 +528,14 @@
       applyPalette();
       showHint('配色：' + PALETTES[v].name);
     });
+    syncFill = bindGroup('fillg', function () { return FILL_IDX; }, function (v) {
+      FILL_IDX = v;
+      setFill(v);
+    });
+    if (!S.sim.fill) S.sim.fill = 1;
+    if (FILL_IDX !== 1) setFill(FILL_IDX);
     document.getElementById('calib').addEventListener('click', doCalib);
-    document.getElementById('autoTilt').addEventListener('click', toggleAuto);
-    document.getElementById('pour').addEventListener('click', function () { doReset(false); });
+    document.getElementById('autoTilt').addEventListener('click', toggleAuto);    document.getElementById('pour').addEventListener('click', function () { doReset(false); });
     document.getElementById('reset').addEventListener('click', function () { doReset(true); });
     document.getElementById('hideUi').addEventListener('click', toggleUI);
     var fs = document.getElementById('fullscreen');

@@ -39,8 +39,7 @@
     bottom: calc(8px + env(safe-area-inset-bottom, 0px));
     display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
     z-index: 6; transition: opacity .25s, transform .25s;
-  }
-  #ui.hidden { opacity: 0; transform: translateY(14px); pointer-events: none; }
+  }  #ui.hidden { opacity: 0; transform: translateY(14px); pointer-events: none; }
   .grp {
     display: flex; align-items: center; gap: 2px;
     background: rgba(10, 18, 34, .52);
@@ -71,6 +70,13 @@
     <button data-v="1">糖浆</button>
     <button data-v="2">蜂蜜</button>
     <button data-v="3">果冻</button>
+  </div>
+  <div class="grp" id="fillg">
+    <span class="lbl">液体量</span>
+    <button data-v="0">少</button>
+    <button data-v="1">一滩</button>
+    <button data-v="2">多</button>
+    <button data-v="3">满</button>
   </div>
   <div class="grp" id="colorg">
     <span class="lbl">配色</span>
