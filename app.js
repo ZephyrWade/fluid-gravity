@@ -327,6 +327,19 @@
       /* 背景光团跟着液体重心走，画面有方向感 */
       R.setFocus(S.sim.centroidX(), S.sim.centroidY(),
         S.g.x / 9.81, S.g.y / 9.81);
+      /* 一摊水摊得越薄，越要抬高视觉夸张倍率，才看得出水面起伏 */
+      /* 均值厚度：色带的相对基准（摊平/堆厚都能铺满整个色带） */
+      var dSum = 0, dCnt = 0;
+      for (var q = 0; q < depthBuf.length; q++) {
+        var dv = depthBuf[q];
+        if (dv > 0.5) { dSum += dv; dCnt++; }
+      }
+      var dMean = dCnt ? dSum / dCnt : dMax;
+      R.setExag(dMax, dMean, 66.1);
+      if (R.mat) {
+        R.mat.uniforms.uDepthMax.value = dMax;
+        R.mat.uniforms.uDepthMean.value = dMean;
+      }
       timeT = (timeT + dt) % 100000;
       R.render(dt);
     } else {
@@ -458,6 +471,7 @@
     var fills = [0.55, 1.0, 1.5, 2.0];
     var names = ['少', '一滩', '多', '满'];
     S.fill = fills[v];
+    if (R && R.setFill) R.setFill(S.fill);
     if (S.sim) {
       S.sim.setFill(S.fill);
       /* 界面加/减水时给一点轻推，让水自己滑开，比原地跳变自然 */
@@ -534,6 +548,7 @@
     });
     if (!S.sim.fill) S.sim.fill = 1;
     if (FILL_IDX !== 1) setFill(FILL_IDX);
+    else if (R && R.setFill) R.setFill(1);
     document.getElementById('calib').addEventListener('click', doCalib);
     document.getElementById('autoTilt').addEventListener('click', toggleAuto);    document.getElementById('pour').addEventListener('click', function () { doReset(false); });
     document.getElementById('reset').addEventListener('click', function () { doReset(true); });

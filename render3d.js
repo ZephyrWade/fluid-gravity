@@ -17,6 +17,7 @@
  *    ⑤ 背景不再是纯黑，而是一块会随液体倾斜方向缓慢移动的渐变光。
  * ============================================================= */
 import * as THREE from './vendor/three.module.js';
+import { FRAG } from './r_frag.js';
 
 /* 顶点：网格铺满 [-1,1]²，屏幕坐标直接当 NDC 用（正交相机 ±1） */
 const VERT300 = `out vec2 vUv;
@@ -28,213 +29,9 @@ void main() {
 
 /* 液面片元着色器。
  * 注意：#version 由 three 的 glslVersion 注入，position 属性也由 three 声明。 */
-const FRAG300 = `precision highp float;
+/* 液面片元着色器在 r_frag.js（拆出去便于单独审校）。 */
+const FRAG300 = FRAG;
 
-uniform sampler2D uTex;        // 深度场，RGBA8：R=高 8 位，G=低 8 位
-uniform sampler2D uFlow;       // 速度场，R=x 速度、G=y 速度（0.5 = 静止）
-uniform vec3  uLight;          // 主光方向
-uniform vec3  uColDeep;        // 最厚处（深色）
-uniform vec3  uColMid;         // 中等厚度
-uniform vec3  uColShallow;     // 薄层
-uniform vec3  uColFoam;        // 高光 / 浪花
-uniform vec2  uTexSize;
-uniform vec2  uTexel;
-uniform float uTime;
-uniform float uDepthScale;     // 纹理 1.0 = 多少像素厚（用于波纹等绝对量）
-uniform float uDepthMax;       // 本帧实测最大厚度（纹理单位），色带基准
-uniform float uDepthMaxOn;     // 1 = 用实测值做色带基准
-uniform float uFlowOn;
-uniform float uLightSpin;      // 2D 投影光每帧转的角度（弧度/秒）
-
-in vec2 vUv;
-out vec4 fragColor;
-
-/* ---------------- 采样 ---------------- */
-float unpack(vec4 t) { return (t.r * 255.0 * 256.0 + t.g * 255.0) / 65535.0; }
-
-/* 双线性：SwiftShader / 部分移动 GPU 对逐行纹理做硬件过滤会退化成整行跳变，
- * 所以逐点 texelFetch、在着色器里自己插值。 */
-float rawAt(ivec2 p) {
-  p = clamp(p, ivec2(0), ivec2(uTexSize) - 1);
-  return unpack(texelFetch(uTex, p, 0));
-}
-
-/* 按纹理像素坐标采样（u/v 单位换成像素，便于做任意半径的模糊） */
-float rawUV(vec2 uv) {
-  vec2 p = uv * uTexSize - 0.5;
-  vec2 c0 = floor(p);
-  vec2 f = p - c0;
-  ivec2 i0 = ivec2(c0);
-  float a = rawAt(i0);
-  float b = rawAt(i0 + ivec2(1, 0));
-  float c = rawAt(i0 + ivec2(0, 1));
-  float d = rawAt(i0 + ivec2(1, 1));
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
-/* 法线：一次性求出 x/y 两个方向的梯度。
- *
- * 关键优化：不再"5 次 blurUV、每次 5 个采样"这样叠（那要 30+ 次纹理取样，
- * 移动端直接掉帧）。双线性采样本身就是一个 2×2 的加权平均，
- * 所以只要取 4 个**斜对角**位置，两两相减就同时得到：
- *   · 中心差分（对角相减天然含 (ur-ul) 与 (dr-dl) 的平均）
- *   · 2×2 平均（每个采样点自带）
- * 总共 4 次双线性取样 = 16 次 texelFetch，比原来少一半以上，
- * 平滑效果反而更强（对角平均比十字更接近高斯）。 */
-vec2 depthGrad(vec2 uv, vec2 d) {
-  float ur = rawUV(uv + vec2(d.x, -d.y));
-  float ul = rawUV(uv + vec2(-d.x, -d.y));
-  float dr = rawUV(uv + vec2(d.x, d.y));
-  float dl = rawUV(uv + vec2(-d.x, d.y));
-  float gx = ((ur - ul) + (dr - dl)) * 0.5;
-  float gy = ((dr - ur) + (dl - ul)) * 0.5;
-  return vec2(gx, gy);
-}
-
-/* 速度场（0.5 为静止） */
-vec2 flowAt(vec2 uv) {
-  vec2 p = uv * uTexSize - 0.5;
-  ivec2 i0 = ivec2(floor(p));
-  ivec2 i1 = i0 + ivec2(1);
-  i0 = clamp(i0, ivec2(0), ivec2(uTexSize) - 1);
-  i1 = clamp(i1, ivec2(0), ivec2(uTexSize) - 1);
-  vec4 a = texelFetch(uFlow, i0, 0);
-  vec4 b = texelFetch(uFlow, ivec2(i1.x, i0.y), 0);
-  vec4 c = texelFetch(uFlow, ivec2(i0.x, i1.y), 0);
-  vec4 d = texelFetch(uFlow, i1, 0);
-  vec2 f = fract(p);
-  vec4 m = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-  return (m.rg - 0.5) * 2.0;
-}
-
-/* 水面波纹：频率必须落在物理网格能表达的尺度上。
- *
- * 之前用 37~71 的倍频，比 11px 的网格细了十几倍 —— 那是在"画"一个网格
- * 根本存不下的东西，结果就是全屏摩尔纹，像一张壁纸。
- * 现在波长按 ~6 格算（约 4~6 个周期横跨屏幕），幅度只有几个像素，
- * 只在有水的地方轻轻起伏，让水面不是死的，也不破坏液体轮廓。 */
-float ripple(vec2 uv, vec2 vel) {
-  float t = uTime;
-  float u = uv.x * uTexSize.x;          // 换成"格"单位，频率才可控
-  float v = uv.y * uTexSize.y;
-  float a = sin(u * 0.34 + v * 0.12 + t * 1.15 + vel.x * t * 1.6);
-  float b = sin(u * -0.17 + v * 0.41 - t * 0.87 + vel.y * t * 1.3);
-  float amp = 0.35 + 0.65 * clamp(length(vel) * 2.5, 0.0, 1.0);
-  return (a * 0.62 + b * 0.38) * amp;
-}
-
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-
-void main() {
-  vec2 uv = vUv;
-
-  /* --- 法线 --- */
-  /* 4 次双线性取样同时完成"去颗粒平滑 + 中心差分"（见 depthGrad）。
-   * 取样半径约 1.8 个物理格：比网格尺度大一点，才抹得掉格子的方形感。 */
-  float dN = rawUV(uv);
-  float dpx = dN * uDepthScale;
-
-  /* 极薄的水膜直接不画：那是"快干了"的边缘，画出来是一层脏灰 */
-  if (dpx < 0.55) discard;
-
-  vec2 d = uTexel * 1.8;
-  vec2 grad = depthGrad(uv, d);
-  float gx = grad.x * uDepthScale * 0.72;
-  float gy = grad.y * uDepthScale * 0.72;
-
-  /* 速度场与波纹。
-   * 注意：静态水（手机平放）时速度恒为 0，这里绝不能
-   * 让任何周期函数无条件参与着色 —— 否则静止的水面会变成一张壁纸。 */
-  vec2 vel = uFlowOn > 0.5 ? flowAt(uv) : vec2(0.0);
-  float wet = smoothstep(2.0, 14.0, dpx);
-
-  /* 波纹不加法线，只用**解析导数**给一个很轻的明暗调制。
-   * 之前的做法是把波纹当高度叠进梯度再归一化，结果是整屏都是正弦条纹，
-   * 液体本身的形状被完全盖住 —— 看着像壁纸。改成只调亮度 ±3%，
-   * 水面有呼吸感但不抢戏。
-   *
-   * 重要：波纹**只**在测到水的流动时才出现（用流速判断）。
-   * 否则静止的一滩水（手机平放）也会被叠上波纹，看起来是一张壁纸。 */
-  float speed = length(vel);
-  float moving = smoothstep(0.10, 0.42, speed);
-  float rshade = 1.0 + ripple(uv, vel) * 0.035 * wet * moving;
-
-  vec3 n = normalize(vec3(-gx, 1.0, gy));
-
-  /* --- 光 --- */
-  float diff = max(dot(n, uLight), 0.0);
-  /* 环境项随法线朝向轻微变化，让斜面能分出明暗 */
-  float amb = 0.52 + 0.22 * n.y;
-
-  /* --- 颜色：按厚度单调折射 --- */
-  /* 归一化厚度。用**本帧实测的最大厚度**做基准，而不是 uDepthScale：
-   * 后者是与水量无关的常数，水量一变整个色带就跟着整体跳色 ——
-   * 正是"角度变化颜色变化过快"的来源。
-   * 钉在实测最大值上，颜色就永远只反映"相对当前这一滩有多厚"，
-   * 倾斜或加水量时色带范围稳定，只有形状在变。 */
-  float dRef = uDepthMaxOn > 0.5 ? max(uDepthMax, 6.0) : max(uDepthScale * 0.42, 8.0);
-  /* sqrt 让薄处层次丰富、厚处饱和，符合看水的直觉 */
-  float rel = sqrt(clamp(dpx / dRef, 0.0, 1.0));
-
-  /* 两段插值，但每段都用 smoothstep 缓动，段间斜率连续 ——
-   * 没有"档位"，倾角慢慢变，颜色也慢慢变。 */
-  float t1 = smoothstep(0.0, 0.58, rel);
-  float t2 = smoothstep(0.42, 1.0, rel);
-  vec3 body = mix(uColShallow, uColMid, t1);
-  body = mix(body, uColDeep, t2);
-  /* 提饱和：折射色带本来就该比背景鲜亮，
-   * 不然一屏蓝压一屏蓝，液体就没有存在感了。 */
-  float lum = dot(body, vec3(0.299, 0.587, 0.114));
-  body = mix(vec3(lum), body, 1.28);
-  body = clamp(body, 0.0, 1.0);
-
-  /* 厚度决定透明度感：越薄越像玻璃，加背光透射 */
-  vec3 col = body * (amb + 0.62 * diff);
-
-  /* --- 高光：水面的锐反光 --- */
-  vec3 h1 = normalize(uLight + vec3(0.0, 0.0, 1.0));
-  float spec = pow(max(dot(n, h1), 0.0), 64.0);
-  col += uColFoam * spec * 0.85;
-
-  /* --- 菲涅尔描边：视线擦过水面时的亮边（薄处最明显） --- */
-  float fres = pow(1.0 - clamp(n.y, 0.0, 1.0), 2.6);
-  float edge = (1.0 - smoothstep(0.0, 0.35, rel)) * fres;
-  col += mix(uColShallow, uColFoam, 0.7) * edge * 0.9;
-
-  /* --- 透明感：薄处向背景色靠 --- */
-  /* 用背景的近似色（深蓝黑）而不是直接 mix 到黑，
-   * 这样边角的水膜不会变成一圈脏灰。
-   * 注意这里跟色带一样用**相对厚度**（dpx/dRef），不是绝对像素：
-   * 液体摊满全屏时绝对厚度处处接近，用绝对值判断的话整屏都会被
-   * 判成"很浓"，画出来就是一块死板的蓝，一点层次都没有。 */
-  vec3 bgGuess = vec3(0.008, 0.016, 0.040);
-  float clarity = smoothstep(0.02, 0.75, rel);
-  /* 边缘厚度梯度再补一层：越靠近轮廓越透，
-   * 液体才有"一汪水摊开"的边界感。 */
-  float thickness = clamp(dpx / max(dRef * 0.35, 6.0), 0.0, 1.0);
-  col = mix(mix(bgGuess, col, 0.22), col, max(clarity, thickness * 0.60));
-
-  /* --- 流向高光：不再用周期条纹 ---
-   * 之前这里画顺流向的 sin 条纹，无论频率调到多低，都会在液体表面
-   * 留下一层可辨认的周期性纹理，看着像绸子或壁纸。
-   * 改成：只在流动明显的地方，把高光稍微往流向偏一点。
-   * 这是肉眼真能看到的东西（流动处水面更亮），而且没有周期。 */
-  if (uFlowOn > 0.5) {
-    float sp = length(vel);
-    float flowLit = smoothstep(0.10, 0.55, sp) * wet * clarity;
-    col += mix(uColShallow, uColFoam, 0.5) * flowLit * 0.10;
-  }
-
-  /* 去掉原先对法线做的 sin 扫光：任何"对表面做周期性调制"的项
-   * 都会在液面上留下看得见的波纹纹理，得不偿失。 */
-  col *= rshade;
-
-  /* --- 透明边缘：水膜边缘柔和收掉 --- */
-  float alpha = smoothstep(0.55, 2.6, dpx);
-
-  fragColor = vec4(col, alpha);
-}
-`;
 
 /* 背景：一块缓慢漂移的径向渐变 + 暗角。
  * 用三角形扇铺满全屏（正交 +-1），比 setClearColor 的纯色好看得多。 */
@@ -353,9 +150,15 @@ export class FluidRenderer {
         uTime: { value: 0 },
         uDepthScale: { value: 64 },
         uDepthMax: { value: 1 },
+        uDepthMean: { value: 1 },
         uDepthMaxOn: { value: 1 },
         uFlowOn: { value: 1 },
-        uLightSpin: { value: 0 }
+        uLightSpin: { value: 0 },
+        uZoom: { value: 1 },
+        uExag: { value: 1 },
+        uContour: { value: 0.35 },
+        uAspect: { value: 1 },
+        uPivot: { value: new THREE.Vector2(0.5, 0.5) }
       },
       vertexShader: VERT300,
       fragmentShader: FRAG300,
@@ -414,6 +217,7 @@ export class FluidRenderer {
       this._buildGrid(gridNx, gridNy);
     }
     this.bgMat.uniforms.uAspect.value = cssW / Math.max(1, cssH);
+    this.mat.uniforms.uAspect.value = cssW / Math.max(1, cssH);
     /* 每格多大（CSS 像素）：用来把"厚度 1.0"换算成像素 */
     this.cellPx = Math.min(cssW / gridNx, cssH / gridNy);
     this.mat.uniforms.uDepthScale.value = Math.max(24, this.cellPx * 6);
@@ -587,6 +391,38 @@ export class FluidRenderer {
     const ty = 0.5 - (cy - 0.5) * 0.55 - gy * 0.10;
     u.x += (Math.max(-0.15, Math.min(1.15, tx)) - u.x) * 0.05;
     u.y += (Math.max(-0.15, Math.min(1.15, ty)) - u.y) * 0.05;
+
+    /* 观察镜头：轻微放大 + 跟着液体重心慢速平移。
+     * 倍率只跟水深（fill）有关，不跟倾角联动 —— 否则一倾斜画面就"推镜"，
+     * 反而加重"颜色变化太快"的观感。 */
+    const f = this._fill || 1;
+    const zt = 1.45 + 0.55 * Math.min(1, Math.max(0, (f - 0.55) / 1.45));
+    const pu = this.mat.uniforms.uZoom;
+    pu.value += (zt - pu.value) * 0.04;
+    const pv = this.mat.uniforms.uPivot.value;
+    pv.x += (Math.max(0.3, Math.min(0.7, cx)) - pv.x) * 0.035;
+    pv.y += (Math.max(0.3, Math.min(0.7, cy)) - pv.y) * 0.035;
+  }
+
+  setFill(f) { this._fill = f || 1; }
+
+  /* 高度夸张：不是造假，是"观察"的策略。
+   *
+   * 一滩水满屏摊开时，每格只有 40px 厚 —— 相当于一张纸铺满浴缸，
+   * 凹凸的斜率小到光照几乎分辨不出来，画面就是一块均匀的蓝。
+   * 抬高夸张倍率后，同样是这滩（物理完全不变的）水，
+   * 坡度和厚度差被放大到看得见的尺度，才有"水面"的样子。
+   * 倾斜堆高之后再自动收回到 1，避免过度戏剧化。
+   * 每帧只微调 4%，跟倾角的变化速度匹配，观感上不会跳。 */
+  setExag(depthMax, thick, scale) {
+    const u = this.mat.uniforms.uExag;
+    let want = 6.0;
+    if (scale > 0 && thick > 0) {
+      /* thick/scale = 以"格"为单位的名义厚度；1.0 是满屏摊平的典型值 */
+      const flat = thick / scale;
+      want = Math.max(1.0, Math.min(6.0, 6.0 / Math.max(flat, 0.6)));
+    }
+    u.value += (want - u.value) * 0.04;
   }
 
   render(dt) {
@@ -609,6 +445,11 @@ export class FluidRenderer {
       cellPx: +(this.cellPx || 0).toFixed(2),
       depthScale: +(this.mat.uniforms.uDepthScale.value).toFixed(1),
       depthMax: +(this._absMax || 0).toFixed(2),
+      zoom: +(this.mat.uniforms.uZoom.value).toFixed(2),
+      exag: +(this.mat.uniforms.uExag.value).toFixed(2),
+      dscale: +(this.mat.uniforms.uDepthScale.value).toFixed(1),
+      dmax: +(this.mat.uniforms.uDepthMax.value).toFixed(1),
+      pivot: this.mat.uniforms.uPivot.value.toArray().map((v) => +v.toFixed(3)),
       focus: this.bgMat.uniforms.uCenter.value.toArray().map((v) => +v.toFixed(3))
     };
   }
