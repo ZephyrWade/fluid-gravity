@@ -156,7 +156,8 @@ export class FluidRenderer {
         uLightSpin: { value: 0 },
         uZoom: { value: 1 },
         uExag: { value: 1 },
-        uContour: { value: 0.35 },
+        uContour: { value: 0 },
+        uBed: { value: new THREE.Color(0x0d2a5c) },
         uAspect: { value: 1 },
         uPivot: { value: new THREE.Vector2(0.5, 0.5) }
       },
@@ -366,6 +367,14 @@ export class FluidRenderer {
     this.pal = pal;
     this.depthMax = depthMax;
 
+    /* 池底光：用配色里最浅的那个色相压暗、降低饱和 —— 跟水体同色相，
+     * 这样透过水面看到的一定是同一族颜色，不会"一块蓝一块青" */
+    const ref = stops[stops.length - 2][1];
+    this.mat.uniforms.uBed.value.copy(
+      new THREE.Color().setRGB(
+        (ref[0] * 0.20 + 4) / 255, (ref[1] * 0.30 + 8) / 255, (ref[2] * 0.42 + 20) / 255,
+        THREE.SRGBColorSpace));
+
     /* 背景跟随配色：底色不用纯黑，用配色里最深的那个色相
      * 提亮一点、去饱和一点，画面就有天空感而不是黑洞 */
     const b = pal.back, e = pal.edge;
@@ -396,12 +405,12 @@ export class FluidRenderer {
      * 倍率只跟水深（fill）有关，不跟倾角联动 —— 否则一倾斜画面就"推镜"，
      * 反而加重"颜色变化太快"的观感。 */
     const f = this._fill || 1;
-    const zt = 1.45 + 0.55 * Math.min(1, Math.max(0, (f - 0.55) / 1.45));
+    const zt = 1.15 + 0.20 * Math.min(1, Math.max(0, (f - 0.55) / 1.45));
     const pu = this.mat.uniforms.uZoom;
     pu.value += (zt - pu.value) * 0.04;
     const pv = this.mat.uniforms.uPivot.value;
-    pv.x += (Math.max(0.3, Math.min(0.7, cx)) - pv.x) * 0.035;
-    pv.y += (Math.max(0.3, Math.min(0.7, cy)) - pv.y) * 0.035;
+    pv.x += (Math.max(0.34, Math.min(0.66, cx)) - pv.x) * 0.035;
+    pv.y += (Math.max(0.34, Math.min(0.66, cy)) - pv.y) * 0.035;
   }
 
   setFill(f) { this._fill = f || 1; }
@@ -415,14 +424,9 @@ export class FluidRenderer {
    * 倾斜堆高之后再自动收回到 1，避免过度戏剧化。
    * 每帧只微调 4%，跟倾角的变化速度匹配，观感上不会跳。 */
   setExag(depthMax, thick, scale) {
-    const u = this.mat.uniforms.uExag;
-    let want = 6.0;
-    if (scale > 0 && thick > 0) {
-      /* thick/scale = 以"格"为单位的名义厚度；1.0 是满屏摊平的典型值 */
-      const flat = thick / scale;
-      want = Math.max(1.0, Math.min(6.0, 6.0 / Math.max(flat, 0.6)));
-    }
-    u.value += (want - u.value) * 0.04;
+    /* 已废弃：高度夸张是上一版"条纹 / 不像水"的直接原因，
+     * 现在画面只反映真实厚度。接口保留，免得 app.js 报错。 */
+    void depthMax; void thick; void scale;
   }
 
   render(dt) {

@@ -102,7 +102,7 @@
       var cell = Math.max(8, Math.round(Math.min(vw, vh) / 44));
       S.sim = new FC.FluidSim({
         W: vw, H: vh, cell: cell,
-        surface: Math.max(10, Math.min(vw, vh) * 0.085),
+        surface: Math.max(8, Math.min(vw, vh) * 0.045),
         pour: true
       });
       S.sim.setMaterial(S.mat);
@@ -110,7 +110,7 @@
       var oldMode = S.sim.mode;
       S.sim = new FC.FluidSim({
         W: vw, H: vh, cell: Math.max(8, Math.round(Math.min(vw, vh) / 44)),
-        surface: Math.max(10, Math.min(vw, vh) * 0.085),
+        surface: Math.max(8, Math.min(vw, vh) * 0.045),
         pour: false
       });
       S.sim.reset(oldMode, false);
@@ -468,7 +468,7 @@
     showHint('材质：' + MATERIALS[v].name);
   }
   function setFill(v) {
-    var fills = [0.55, 1.0, 1.5, 2.0];
+    var fills = [0.35, 1.0, 1.35, 1.7];
     var names = ['少', '一滩', '多', '满'];
     S.fill = fills[v];
     if (R && R.setFill) R.setFill(S.fill);

@@ -114,6 +114,8 @@
 
     this.x0 = 0; this.x1 = 0; this.y0 = 0; this.y1 = 0;
     this._shape(0);
+    this.proX = 0; this.proY = -1; this.proAmp = 0;
+    this._setPro();
     this._fill(false);
   }
 
@@ -129,8 +131,12 @@
         var u = (i + 0.5) / nx - 0.5, v = (j + 0.5) / ny - 0.5;
         var d, sIn;
         if (mode === 0) {
-          d = Math.min(1, Math.sqrt(u * u + v * v) * 2 / 0.62);
-          sIn = this.H0 * 0.9 * (1 - d * d);
+          /* 一滩模式：短边 45% 半径的碗。用 (1-d²)² 而不是 (1-d²)：
+           * 前者在坑沿处是"向外变陡"的，水会被收在坑里、
+           * 边界清楚，而不是一路摊到屏幕边缘。 */
+          d = Math.min(1, Math.sqrt(u * u + v * v) * 2 / 0.45);
+          var k = 1 - d * d;
+          sIn = this.H0 * 0.75 * k * k;
         } else {
           d = Math.min(1, Math.max(Math.abs(u), Math.abs(v)) * 2 / 0.98);
           sIn = this.H0 * 0.25 * (1 - d * d);
@@ -141,6 +147,23 @@
   };
 
   /* 按地形铺水：水面下所有格子都是“湿”的（深的地方更深），体积守恒 */
+  /* 池底整体斜面（像素）：在 _shape 写死的碗之外再叠一层线性坡。
+   * 幅度取 H0 的 1.35 倍（手机上约 57px 高差），放平时刚好把水驱到一侧、
+   * 摊成低处那一滩，高处露出池底；竖着举时幅度趋零，水回到中间。 */
+  FluidSim.prototype._setPro = function () {
+    var nx = this.nx, ny = this.ny, Dp = this.Dp;
+    var ang = Math.atan2(this.proY || 0, this.proX || 1);
+    var amp = this.proAmp || 0;
+    var cx = Math.cos(ang), cy = Math.sin(ang);
+    for (var j = 0; j < ny; j++) {
+      var v = (j + 0.5) / ny - 0.5;
+      for (var i = 0; i < nx; i++) {
+        var u = (i + 0.5) / nx - 0.5;
+        Dp[j * nx + i] += amp * (u * cx + v * cy);
+      }
+    }
+  };
+
   FluidSim.prototype._fill = function (empty) {
     var n = this.H.length, Dp = this.Dp, nx = this.nx, ny = this.ny;
     var per = (this.W / nx) * (this.Hh / ny);                  // 每格底面积（像素²）
@@ -217,6 +240,14 @@
 
     var gg = this._screenGravity(gx, gy, gz);
     gx = gg[0]; gy = gg[1];
+    /* 法向重力占"全重力"的比例：0 = 屏幕正对地面（竖着举），1 = 屏幕朝上。
+     * 池底斜面强度跟着它走 —— 平放时水能堆成一滩，竖着举时摊平。 */
+    if (typeof gz === 'number' && isFinite(gz)) {
+      var fz = clamp(-gz / G, 0, 1);
+      this.normG = this.normG == null ? fz : this.normG + (fz - this.normG) * 0.06;
+    } else if (this.normG == null) {
+      this.normG = 0.35;
+    }
 
     // —— 屏幕方向映射：竖屏时画面旋转 90°，重力的“下”是屏幕左右 ——
     var sgx = gx, sgy = gy;
@@ -261,6 +292,29 @@
         if (this.H[i] <= this.lvl()) continue;
         this.VX[i] += dgx / jolt * jv;
         this.VY[i] += dgy / jolt * jv;
+      }
+    }
+
+    /* —— 池底斜面强度平滑跟随法向重力 ——
+     * 屏幕朝上（放桌上/俯视）→ 斜面最陡 → 水滑到屏幕下方堆成"一滩"；
+     * 屏幕正对地面（竖着举）  → 斜面趋零 → 水回到中间摊开。
+     * 中间连续过渡，所以倾斜时"形状"是真的在变，而不是一直摊满全屏。
+     * 幅度变化用指数平滑，pull 到最陡大约 1 秒，跟真实的晃动手感对得上。 */
+    var ampT = this.H0 * 1.35 * clamp(this.normG == null ? 0.35 : this.normG, 0, 1);
+    if (Math.abs(ampT - this.proAmp) > 0.02) {
+      var amp0 = this.proAmp;
+      this.proAmp += (ampT - this.proAmp) * 0.06;
+      /* 只动斜面那一层：Dp 里已经有碗形底，这里按增量改 */
+      var nx2 = this.nx, ny2 = this.ny, Dp2 = this.Dp;
+      var ang2 = Math.atan2(this.proY, this.proX);
+      var c2 = Math.cos(ang2), s2 = Math.sin(ang2);
+      var dA = this.proAmp - amp0;
+      for (var jj = 0; jj < ny2; jj++) {
+        var vv = (jj + 0.5) / ny2 - 0.5;
+        for (var ii = 0; ii < nx2; ii++) {
+          var uu = (ii + 0.5) / nx2 - 0.5;
+          Dp2[jj * nx2 + ii] += dA * (uu * c2 + vv * s2);
+        }
       }
     }
 
