@@ -52,7 +52,7 @@ console.log('[2] 静置（正面朝下平放）：水量、液面、重心都稳
 
   const up = mk();
   run(up, 300, 0, 9.81, 9.81);                       // 正面朝上：屏幕内的“下”不是物理低处
-  ok(Math.abs(centroidY(up) - 0.5) < 0.1, '正面朝上时水不会被拉到屏幕下缘', { cy: centroidY(up).toFixed(3) });
+  ok(centroidY(up) > 0.55 && centroidY(up) < 0.9, '正面朝上：水聚向屏幕下方成一滩（但不贴死边缘）', { cy: centroidY(up).toFixed(3) });
 }
 
 console.log('[3] 倾斜 → 水往低位流（四个方向）');

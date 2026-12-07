@@ -170,11 +170,18 @@
     this.per = per;
     var i;
 
-    // 求水面高度 L0：使 Σ max(0, L0 − Dp) = 目标平均深度 × 格数
-    var lo = -this.H0 * 6, hi = this.H0 * 6;
-    var cnt = 0;
-    for (i = 0; i < n; i++) cnt++;
-    var target = this.H0 * cnt;
+    /* 目标体积：把水装到"坑的溢流高度"，而不是摊到整个屏幕。
+     * 旧写法 target = H0 × 全屏格数，不管坑多大都会铺满全屏 ——
+     * 这就是"一滩水永远没有边"的根源。
+     * 现在先找池底最低点，再把水面放在它上面 H0×1.15 处：
+     * 坑（自由水面）装满，只有一点点溢出，于是它才是一"滩"。 */
+    var lowDp = 1e9;
+    for (i = 0; i < n; i++) if (Dp[i] < lowDp) lowDp = Dp[i];
+    var Lr = lowDp + this.H0 * 1.15;
+    var target = 0;
+    for (i = 0; i < n; i++) { var dd0 = Lr - Dp[i]; if (dd0 > 0) target += dd0; }
+
+    var lo = lowDp, hi = lowDp + this.H0 * 6;
     for (var it = 0; it < 40; it++) {
       var mid = (lo + hi) * 0.5, sum = 0;
       for (i = 0; i < n; i++) { var dd = mid - Dp[i]; if (dd > 0) sum += dd; }
@@ -192,16 +199,14 @@
       this.H[i] = empty ? (this.mask[i] ? 0.3 * per * 0.02 : 0) : this._fillH[i];
       this.VX[i] = 0; this.VY[i] = 0;
     }
-    /* 设计水量 = 湿格数 × H0 × 格面积：
-     * 湿区平均深度正好是 H0，stat.vol / per 也恰好是 wetN × H0，便于核对。 */
+    /* 设计水量 = 实际装进去的体积（水面停在 L0），
+     * 不能再用 wetN × H0 代替 —— 那等于把上面辛苦求出来的水面高度作废，
+     * 而且坑底深、岸边浅，按比例缩放之后哪一处都不是 L0。
+     * V0 用来做体积回拉（_stabilize 里向它缓慢收敛），所以必须是真值。 */
     this.wet0 = wetN;
-    this.V0 = wetN * this.H0 * per;
-    if (!empty) {
-      var vol0 = 0;
-      for (i = 0; i < n; i++) vol0 += this.H[i];
-      var sc = vol0 > 0 ? this.V0 / vol0 : 1;
-      for (i = 0; i < n; i++) { this.H[i] *= sc; this._fillH[i] *= sc; }
-    }
+    var vol0 = 0;
+    for (i = 0; i < n; i++) vol0 += this.H[i];
+    this.V0 = vol0 > 0 ? vol0 : 1;
     this.wallPop[0].fill(0); this.wallPop[1].fill(0);
     this.splashes.length = 0;
     this.fill = 1;                       // 重置后回到基准水量
@@ -363,7 +368,9 @@
      * 必须跟着液体量一起放大 —— 固定成 H0 的常数时，水量一超过 1.2 倍
      * 堆积处的格子就会撞上这个硬上限，通量被反复截断后数值发散
      * （实测单格堆到 656 像素，正常只有 40 左右）。 */
-    var capH = per * (this.H0 * 1.05 + 4) * Math.max(1, this.fill || 1);
+    /* 壁高：一格的盛水上限。它代表"容器能挡住多高的堆"，
+     * 不是"水膜该有多厚"。放宽到 H0 的 4 倍，倾斜时低处才能堆起来。 */
+    var capH = per * (this.H0 * 4.0 + 8) * Math.max(1, this.fill || 1);
 
     // 水面 = 水深 + 坡度（低处水面更高，水面差驱动“抹平”）
     var slopeX = frac * kx * this.hx * 4, slopeY = frac * ky * this.hy * 4;
@@ -392,8 +399,12 @@
             var q0 = Hn[k] / per;
             var fr = q0 / (q0 + Href);                           // 浅水磨擦系数 0..1
             if (fr < 0.004) continue;
-            var m = Math.min(Hn[k] * fx0 * fr, Hn[k] * 0.5, capH - Hn[k + 1]);
-            if (m > 0) { Hn[k] -= m; Hn[k + 1] += m; }
+            var m = Math.min(Hn[k] * fx0 * fr, Hn[k] * 0.5);
+            if (m > 0) {
+              var room = capH - Hn[k + 1];
+              if (m > room) m = room > 0 ? room : 0;
+              Hn[k] -= m; Hn[k + 1] += m;
+            }
           }
         }
       } else if (fx0 < 0) {
@@ -403,8 +414,12 @@
             var q1 = Hn[k] / per;
             var fr1 = q1 / (q1 + Href);
             if (fr1 < 0.004) continue;
-            var m2 = Math.min(Hn[k] * -fx0 * fr1, Hn[k] * 0.5, capH - Hn[k - 1]);
-            if (m2 > 0) { Hn[k] -= m2; Hn[k - 1] += m2; }
+            var m2 = Math.min(Hn[k] * -fx0 * fr1, Hn[k] * 0.5);
+            if (m2 > 0) {
+              var room2 = capH - Hn[k - 1];
+              if (m2 > room2) m2 = room2 > 0 ? room2 : 0;
+              Hn[k] -= m2; Hn[k - 1] += m2;
+            }
           }
         }
       }
@@ -415,8 +430,12 @@
             var q2 = Hn[k] / per;
             var fr2 = q2 / (q2 + Href);
             if (fr2 < 0.004) continue;
-            var m3 = Math.min(Hn[k] * fy0 * fr2, Hn[k] * 0.5, capH - Hn[k + nx]);
-            if (m3 > 0) { Hn[k] -= m3; Hn[k + nx] += m3; }
+            var m3 = Math.min(Hn[k] * fy0 * fr2, Hn[k] * 0.5);
+            if (m3 > 0) {
+              var room3 = capH - Hn[k + nx];
+              if (m3 > room3) m3 = room3 > 0 ? room3 : 0;
+              Hn[k] -= m3; Hn[k + nx] += m3;
+            }
           }
         }
       } else if (fy0 < 0) {
@@ -426,8 +445,12 @@
             var q3 = Hn[k] / per;
             var fr3 = q3 / (q3 + Href);
             if (fr3 < 0.004) continue;
-            var m4 = Math.min(Hn[k] * -fy0 * fr3, Hn[k] * 0.5, capH - Hn[k - nx]);
-            if (m4 > 0) { Hn[k] -= m4; Hn[k - nx] += m4; }
+            var m4 = Math.min(Hn[k] * -fy0 * fr3, Hn[k] * 0.5);
+            if (m4 > 0) {
+              var room4 = capH - Hn[k - nx];
+              if (m4 > room4) m4 = room4 > 0 ? room4 : 0;
+              Hn[k] -= m4; Hn[k - nx] += m4;
+            }
           }
         }
       }
