@@ -102,7 +102,7 @@
       var cell = Math.max(8, Math.round(Math.min(vw, vh) / 44));
       S.sim = new FC.FluidSim({
         W: vw, H: vh, cell: cell,
-        surface: Math.max(8, Math.min(vw, vh) * 0.045),
+        surface: Math.max(8, Math.min(vw, vh) * 0.0315),
         pour: true
       });
       S.sim.setMaterial(S.mat);
@@ -110,7 +110,7 @@
       var oldMode = S.sim.mode;
       S.sim = new FC.FluidSim({
         W: vw, H: vh, cell: Math.max(8, Math.round(Math.min(vw, vh) / 44)),
-        surface: Math.max(8, Math.min(vw, vh) * 0.045),
+        surface: Math.max(8, Math.min(vw, vh) * 0.0315),
         pour: false
       });
       S.sim.reset(oldMode, false);
@@ -146,6 +146,7 @@
       dMax = S.sim.sampleDepth(depthBuf) || 1;
       R.setDepth(depthBuf, dMax);
     } catch (e) { }
+    if (R.setSplash) R.setSplash(S.sim.splashes, S.W, S.H);
     R.setColors(pal, dMax);
     /* 液面整体朝向也带一点点倾斜感（跟真实相机一致：远处在上，近处在下） */
     R.light.set(-0.32, 0.58, 0.74).normalize();
@@ -340,6 +341,9 @@
         R.mat.uniforms.uDepthMax.value = dMax;
         R.mat.uniforms.uDepthMean.value = dMean;
       }
+      /* 飞溅粒子：撞墙时溅出、落回水面时融合、寿命到了消失，
+       * 这些一直由物理核在算，只是 WebGL 渲染层以前没画 —— 现在补上 */
+      if (R.setSplash) R.setSplash(S.sim.splashes, S.W, S.H);
       timeT = (timeT + dt) % 100000;
       R.render(dt);
     } else {

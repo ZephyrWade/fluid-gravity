@@ -491,14 +491,14 @@
       if (VX[kL] < -2) {
         var vn = -VX[kL];
         this.wallPop[0][j] = Math.min(10, this.wallPop[0][j] + vn * dt * 2);
-        if (vn > 6) this._emitWall(kL, -1, vn, j);
+        if (vn > 26) this._emitWall(kL, -1, vn, j);
         VX[kL] = vn * bounce;
       } else if (VX[kL] < 0) VX[kL] = 0;
       // 撞右墙
       if (VX[kR] > 2) {
         var vp = VX[kR];
         this.wallPop[1][j] = Math.min(10, this.wallPop[1][j] + vp * dt * 2);
-        if (vp > 6) this._emitWall(kR, 1, vp, j);
+        if (vp > 26) this._emitWall(kR, 1, vp, j);
         VX[kR] = -vp * bounce;
       } else if (VX[kR] > 0) VX[kR] = 0;
       // 堆高：从旁边一格挪一点水到墙根（体积守恒）
@@ -532,8 +532,15 @@
     var mat = this.mat;
     var x0 = outSign < 0 ? 1.5 : this.W - 1.5;
     var y0 = (j + 0.5) * this.hy;
-    var count = Math.min(10, 1 + Math.floor((vn - 6) * 0.5 * (0.4 + mat.splash)));
+    /* 阈值从 6 提到 26 px/s：只有真正撞上墙才溅，慢慢推过去不溅 —— 
+     * 否则一倾斜就是满屏白点。 */
+    /* 节流：撞击在每一帧都满足条件，不节流就是每帧几十个粒子常流。
+     * 每 0.06 秒最多一簇，视觉上还是"持续在溅"，但不会铺满屏幕。 */
+    if (this.time - (this._wallT || -1) < 0.06) return;
+    if (this.splashes.length > 240) return;
+    var count = Math.min(3, 1 + Math.floor((vn - 26) * 0.12 * (0.4 + mat.splash)));
     if (count <= 0) return;
+    this._wallT = this.time;
     var seed = this.time * 913 + j * 41.3 + (outSign + 2) * 7.7 + vn * 3.1;
     for (var c = 0; c < count; c++) {
       var a = hash01(seed + c * 3.17);

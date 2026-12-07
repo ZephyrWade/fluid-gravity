@@ -19,6 +19,28 @@
 import * as THREE from './vendor/three.module.js';
 import { FRAG } from './r_frag.js';
 
+/* 飞溅点精灵：顶点只带位置（NDC）和亮度、大小，片元画柔边圆 */
+const SPLASH_VERT = `attribute float aSize;
+attribute float aBright;
+varying float vBright;
+void main() {
+  vBright = aBright;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  gl_PointSize = aSize;
+}`;
+const SPLASH_FRAG = `precision highp float;
+uniform vec3 uColor;
+varying float vBright;
+void main() {
+  vec2 q = gl_PointCoord - 0.5;
+  float r = length(q) * 2.0;
+  if (r > 1.0) discard;
+  float soft = 1.0 - smoothstep(0.35, 1.0, r);
+  float core = 1.0 - smoothstep(0.0, 0.45, r);
+  vec3 c = uColor * (0.75 + 0.45 * vBright) + core * 0.10;
+  gl_FragColor = vec4(c, soft * vBright);
+}`;
+
 /* 顶点：网格铺满 [-1,1]²，屏幕坐标直接当 NDC 用（正交相机 ±1） */
 const VERT300 = `out vec2 vUv;
 void main() {
@@ -189,6 +211,32 @@ export class FluidRenderer {
     this.mesh.renderOrder = 10;
     this.scene.add(this.mesh);
 
+    /* ---------- 飞溅粒子 ---------- */
+    this.splashCap = 600;
+    this._spPos = new Float32Array(this.splashCap * 3);
+    this._spSize = new Float32Array(this.splashCap);
+    this._spBright = new Float32Array(this.splashCap);
+    const spGeo = new THREE.BufferGeometry();
+    spGeo.setAttribute('position', new THREE.BufferAttribute(this._spPos, 3));
+    spGeo.setAttribute('aSize', new THREE.BufferAttribute(this._spSize, 1));
+    spGeo.setAttribute('aBright', new THREE.BufferAttribute(this._spBright, 1));
+    spGeo.setDrawRange(0, 0);
+    this._spGeo = spGeo;
+    this.spMat = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(0xf0feff) } },
+      vertexShader: SPLASH_VERT,
+      fragmentShader: SPLASH_FRAG,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      glslVersion: null
+    });
+    this.splashes = new THREE.Points(spGeo, this.spMat);
+    this.splashes.frustumCulled = false;
+    this.splashes.renderOrder = 20;
+    this.scene.add(this.splashes);
+
     this.ready = true;
   }
 
@@ -345,6 +393,34 @@ export class FluidRenderer {
     this._absMax = dMax;
   }
 
+  /* 飞溅：屏幕像素坐标 → NDC，直接塞进点精灵缓冲。
+   * 亮度按寿命衰减，尺寸也随寿命收小 —— 水珠该越飞越淡、越小。 */
+  setSplash(list, cssW, cssH) {
+    if (!this.ready || !this._spGeo) return;
+    const cap = this.splashCap;
+    let n = 0;
+    if (list) {
+      const sx = 2 / Math.max(1, cssW), sy = 2 / Math.max(1, cssH);
+      for (let i = 0; i < list.length && n < cap; i++) {
+        const p = list[i];
+        const l = p.maxLife > 0 ? Math.max(0, p.life / p.maxLife) : 0;
+        if (l <= 0) continue;
+        const o3 = n * 3;
+        this._spPos[o3] = p.x * sx - 1;
+        this._spPos[o3 + 1] = 1 - p.y * sy;
+        this._spPos[o3 + 2] = 0;
+        this._spSize[n] = Math.max(2, p.r * 3.2 * (0.45 + 0.8 * l));
+        this._spBright[n] = Math.min(1, 0.35 + 0.75 * l);
+        n++;
+      }
+    }
+    this._spGeo.attributes.position.needsUpdate = true;
+    this._spGeo.attributes.aSize.needsUpdate = true;
+    this._spGeo.attributes.aBright.needsUpdate = true;
+    this._spGeo.setDrawRange(0, n);
+    this.spCount = n;
+  }
+
   /* 上传速度场（已在 fluid-core.sampleFlow 里打包成行优先 RGBA） */
   setFlow(buf) {
     if (!this.ready || !this.flowTex) return;
@@ -370,9 +446,10 @@ export class FluidRenderer {
     /* 池底光：用配色里最浅的那个色相压暗、降低饱和 —— 跟水体同色相，
      * 这样透过水面看到的一定是同一族颜色，不会"一块蓝一块青" */
     const ref = stops[stops.length - 2][1];
+    this.spMat.uniforms.uColor.value.copy(u.uColFoam.value);
     this.mat.uniforms.uBed.value.copy(
       new THREE.Color().setRGB(
-        (ref[0] * 0.20 + 4) / 255, (ref[1] * 0.30 + 8) / 255, (ref[2] * 0.42 + 20) / 255,
+        (ref[0] * 0.34 + 10) / 255, (ref[1] * 0.50 + 22) / 255, (ref[2] * 0.62 + 52) / 255,
         THREE.SRGBColorSpace));
 
     /* 背景跟随配色：底色不用纯黑，用配色里最深的那个色相
