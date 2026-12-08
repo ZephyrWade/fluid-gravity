@@ -190,13 +190,21 @@ void main() {
   col += uColFoam * pow(max(dot(n, hv), 0.0), 120.0) * 0.22;
 
   /* ---------------- 池底透光：只在薄处，低频低饱和 ---------------- */
+  /* 局部坡度：判断这里是不是"堆起来的一圈陡墙"（见下面的透底处理） */
+  vec2 g1 = depthGrad(uv, uTexel);
+  float wall = smoothstep(0.55, 1.35, length(g1) * uDepthScale);
   {
     float bedN = clamp(0.5 + 0.9 * snoise(px / 420.0 + vec2(7.0, 3.0)), 0.0, 1.0);
     vec3 refr = uBed * (0.55 + 0.85 * bedN);
     /* 用**绝对厚度**判断能否透底：只有真薄（<10px）才透。
      * 用相对厚度会把"比均值薄的大片水"整块压暗，看起来就是一个暗斑。 */
     float thinPx = 1.0 - smoothstep(2.0, 7.0, dpx);
-    col = mix(col, refr, thinPx * 0.55);
+    /* 堆起一圈陡墙的时候，薄处是墙的迎水面，不是真正的一层薄膜 ——
+     * 那里透出池底会发暗，再加上 alpha 在 0 附近被截断，看起来就是一排
+     * 黑洞（满档 / 近直角倾斜最明显）。用局部坡度区分：陡的地方不吃透底。
+     * 平摊的一滩没有坡度，永远不会触发。 */
+    float slopePx = length(g1) * uDepthScale;      // 每格抬降多少像素（墙高）
+    col = mix(col, refr, thinPx * 0.55 * (1.0 - wall));
   }
 
   /* ---------------- 水边：薄处的浅色亮边 ----------------
@@ -214,6 +222,8 @@ void main() {
    * 让等值线不再严格平行于格线。 */
   float wob = 1.0 - 1.0 * snoise(px / 26.0);        // 0..2 的低频扰动
   float alpha = smoothstep(0.0, max(2.0, 5.5 + wob * 1.6), dpx);
+  /* 陡墙处 alpha 更快到 1：墙根不要露出底色，否则就是一圈"地缝" */
+  alpha = mix(alpha, min(1.0, alpha * 1.6), wall);
   fragColor = vec4(col, alpha);
 }
 `;
