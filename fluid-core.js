@@ -85,6 +85,7 @@
     var n = this.nx * this.ny;
 
     this.H0 = opts.surface || Math.min(W, Hh) * 0.09;   // 平均深度（像素）
+    this.fillMul = opts.fillMul || 1.5;
     this.pour = opts.pour !== false ? POUR_TIME : 0;
 
     this.H = new Float32Array(n);    // 每格水量（像素³）
@@ -131,12 +132,15 @@
         var u = (i + 0.5) / nx - 0.5, v = (j + 0.5) / ny - 0.5;
         var d, sIn;
         if (mode === 0) {
-          /* 一滩模式：短边 45% 半径的碗。用 (1-d²)² 而不是 (1-d²)：
-           * 前者在坑沿处是"向外变陡"的，水会被收在坑里、
-           * 边界清楚，而不是一路摊到屏幕边缘。 */
-          d = Math.min(1, Math.sqrt(u * u + v * v) * 2 / 0.45);
-          var k = 1 - d * d;
-          sIn = this.H0 * 0.75 * k * k;
+          /* 一滩模式：连续盆地（没有台阶）。
+           * r<r0 盆底、r0..r1 平滑抬升、r>r1 岸顶平地。
+           * 只用 smoothstep 拼，全程连续 —— 水与地形的交线落在缓坡段内，
+           * 湿区边界因此在网格上是渐变的曲线，不是一圈锯齿。 */
+          var rr = Math.sqrt(u * u + v * v) * 2;   // 归一到短边
+          var r0 = 0.52, r1 = 1.05;                // 盆底半径 / 岸顶半径
+          var t = clamp((rr - r0) / (r1 - r0), 0, 1);
+          var bank = t * t * (3 - 2 * t);         // 0 = 盆底，1 = 岸顶
+          sIn = this.H0 * (0.30 + 2.30 * bank);   // 盆底比岸顶低 2.3 个 H0
         } else {
           d = Math.min(1, Math.max(Math.abs(u), Math.abs(v)) * 2 / 0.98);
           sIn = this.H0 * 0.25 * (1 - d * d);
@@ -177,7 +181,7 @@
      * 坑（自由水面）装满，只有一点点溢出，于是它才是一"滩"。 */
     var lowDp = 1e9;
     for (i = 0; i < n; i++) if (Dp[i] < lowDp) lowDp = Dp[i];
-    var Lr = lowDp + this.H0 * 1.15;
+    var Lr = lowDp + this.H0 * (this.fillMul || 1.15);
     var target = 0;
     for (i = 0; i < n; i++) { var dd0 = Lr - Dp[i]; if (dd0 > 0) target += dd0; }
 
@@ -247,8 +251,10 @@
     gx = gg[0]; gy = gg[1];
     /* 法向重力占"全重力"的比例：0 = 屏幕正对地面（竖着举），1 = 屏幕朝上。
      * 池底斜面强度跟着它走 —— 平放时水能堆成一滩，竖着举时摊平。 */
+    /* gz 的符号：与 app.js 一致 —— screenUp = −a.z，屏幕朝上平放时 a.z≈−9.81，
+     * 所以传入的 gz 朝上为正、朝下为负。 */
     if (typeof gz === 'number' && isFinite(gz)) {
-      var fz = clamp(-gz / G, 0, 1);
+      var fz = clamp(gz / G, 0, 1);
       this.normG = this.normG == null ? fz : this.normG + (fz - this.normG) * 0.06;
     } else if (this.normG == null) {
       this.normG = 0.35;
@@ -323,6 +329,9 @@
       }
     }
 
+    /* 液面失衡度：湿格水面（水深）相对全场均值的起伏 / H0。
+     * 它是平流的开关 —— 平的一滩 ≈ 0，猛甩/撞墙时明显抬高。 */
+    this._updateImbal();
     this._flow(dt);
     this._shore(dt);
     this._particles(dt);
@@ -345,6 +354,23 @@
    *  倾斜平流速度：v = TAN_K · sin(倾角) · 材质灵敏度（像素/秒），
    *  方向沿重力的屏幕分量；手机平放时自洽为 0，所以画面静止。
    * ============================================================= */
+  /* 液面失衡度：湿格水深的加权标准差 / H0（0 = 完全平，1 = 起伏一个 H0） */
+  FluidSim.prototype._updateImbal = function () {
+    var H = this.H, per = this.per, n = H.length, i, h, w;
+    var sw = 0, s1 = 0, s2 = 0;
+    for (i = 0; i < n; i++) {
+      h = H[i] / per;
+      w = h > 1e-6 ? 1 : 0;
+      sw += w; s1 += w * h; s2 += w * h * h;
+    }
+    if (sw < 1) { this._imbal = 0; return; }
+    var mean = s1 / sw;
+    var varr = s2 / sw - mean * mean;
+    var sd = varr > 0 ? Math.sqrt(varr) : 0;
+    this._imbal = sd / Math.max(1e-3, this.H0 * 0.45);
+    return;
+  };
+
   FluidSim.prototype._flow = function (dt) {
     var nx = this.nx, ny = this.ny, H = this.H, Hn = this.Hn, L = this.L, Rc = this.Rc;
     var VX = this.VX, VY = this.VY;
@@ -354,11 +380,32 @@
     var gmag = Math.max(1e-3, this.gmag);
     var kx = this.gx / gmag, ky = this.gy / gmag;               // 单位重力方向
     var frac = clamp(gmag / G, 0, 1);
-    /* 平流速度：坡度越大流得越快（0 平放 → 不动） */
-    var ADV = 150 * frac * mat.sw;
+    /* 平流速度：只在液面明显失衡时才作为「额外冲量」叠加。
+     * 水面差驱动的抹平（下面 ②）已经负责「倾斜 → 水往低处走」；
+     * 平流若在静置时也全速推，水会一路被压到边界行（那里没有下游格），
+     * 实测 240 帧后一侧堆到 33~70px、对侧只剩 10px —— 就是「堆在一边 + 条纹」。
+     * 用 imbal = 全场水面起伏 / H0 做开关：平的一滩 → 0，猛甩/撞墙 → 1。 */
+    var imbal = this._imbal == null ? 0 : this._imbal;
+    /* 软开关：imbal 0.1 时约 0.2 强度，0.5 时约 0.6，1.0 以上拉满 */
+    var advOn = clamp(imbal * 1.6, 0, 1);
+    /* 静置时把残余推进也砍掉：液面越平越不该有整体漂移 */
+    advOn *= clamp(imbal / 0.12, 0, 1);
+    var ADV = 150 * frac * mat.sw * advOn;
     var flat = Math.abs(this.gy) >= Math.abs(this.gx);           // 重力主要在屏幕下方 = 平放
     if (flat) ADV *= 0.25;                     // 平放时只轻微推移，别把水全倒到屏幕上边
     var vx0 = ADV * kx, vy0 = ADV * ky;
+    /* —— 方向解耦 ——
+     * 手机平放时重力主要在屏幕法向，屏幕平面里只剩一个小分量；
+     * 这种情况下竖直方向不该被当成「往屏幕下边倒水」。
+     * screenTilt：重力在屏幕平面内的相对强度（0 平放 → 1 竖举）。 */
+    var screenTilt = clamp(1 - (this.normG == null ? 0.35 : this.normG), 0, 1);
+    if (Math.abs(ky) > 0.5) {
+      /* 只有"屏幕朝上（法向重力占主导）"时竖直推进才该压掉：
+       * 那时 gy 代表的是"水往屏幕下边淌"这个假象，水其实该摊平。
+       * 竖着举 / 倾斜时（normG 小）gy 就是真实的重力方向，必须保留，
+       * 否则倾斜时水不往低处流。 */
+      vy0 *= clamp((screenTilt - 0.25) / 0.5, 0, 1);
+    }
     /* 贴底摩擦：速度随深度折减。薄的地方几乎贴着底拖不动，厚的地方
      * 才真的流起来 —— 这是水流“摊开、贴地蔓延”的样子。
      * 没有这一项，整团液体像一块胶一样整体平移，看着像沙堆。 */
@@ -373,14 +420,25 @@
     var capH = per * (this.H0 * 4.0 + 8) * Math.max(1, this.fill || 1);
 
     // 水面 = 水深 + 坡度（低处水面更高，水面差驱动“抹平”）
-    var slopeX = frac * kx * this.hx * 4, slopeY = frac * ky * this.hy * 4;
+    /* 液面 L = 水深 + 允许的微小倾斜（低处水面略高，水面差把水推过去）。
+     * 倾斜幅度按像素刻度给（每像素 ≤0.01px，全屏约 5px），
+     * 且只会让湿格之间产生梯度，不会把干格算成真空。 */
+    var slX = frac * kx * 0.010, slY = frac * ky * 0.010;   // 每像素抬降（px/px）
+    var oxc = this.W * 0.5, oyc = this.Hh * 0.5;
     for (j = 0; j < ny; j++) {
       for (i = 0; i < nx; i++) {
         k = j * nx + i;
         H[k] = H[k] > 0 ? H[k] : 0;
         var d = H[k] / per;
-        L[k] = d - slopeX * (i - nx * 0.5) / nx * TAN - slopeY * (j - ny * 0.5) / ny * TAN;
         Rc[k] = H[k];
+        if (d <= 0.02) { L[k] = 0; continue; }
+        var dxp = (i + 0.5) * this.hx - oxc;
+        var dyp = (j + 0.5) * this.hy - oyc;
+        var tilt = -(slX * dxp + slY * dyp) * TAN;
+        var lv = d + tilt;
+        if (lv < 0) lv = 0;
+        if (lv > d + this.H0) lv = d + this.H0;
+        L[k] = lv;
       }
     }
     Hn.set(H);
@@ -457,13 +515,27 @@
     }
     H.set(Hn);
 
-    /* —— ② 抹平：水面差驱动的对称扩散（严格守恒，同样受容量限制）—— */
-    var f = Math.min(0.22, dt * 60 * 0.22) * TAN;    for (j = 0; j < ny; j++) {
+    /* —— ② 抹平：水面差驱动的对称扩散（严格守恒，同样受容量限制）——
+     * 带接触角阻力：厚度远低于 H0 的水膜被钉在干玻璃上，几乎不再横向搬运。
+     * 没有这一项，薄层水面天生比厚层低 → 被邻居不断吸过去、无限铺薄，
+     * 实测 2 秒就从 40% 铺满全屏 —— 屏幕上就是一片均匀的蓝，没有水的边界。 */
+    var f = Math.min(0.22, dt * 60 * 0.22) * TAN;
+    /* 润湿势垒：厚处≈1（正常流动），薄处按 1-exp(-d/dc) 平滑衰减。
+     * dc 就是水边的稳定厚度 —— 边缘停在 2~4px，形成一圈渐薄的边。 */
+    var dc = this.H0 * 0.18;
+    var wetness = function (d) {
+      if (d <= 1e-7) return 0;
+      return 1 - Math.exp(-d / dc);
+    };
+    for (j = 0; j < ny; j++) {
       for (i = 0; i < nx - 1; i++) {
         k = j * nx + i;
         var diff = L[k] - L[k + 1];
         if (diff === 0) continue;
-        var amt = diff * f * per;
+        var mA = wetness(H[k] / per), mB = wetness(H[k + 1] / per);
+        var mob = Math.min(mA, mB);
+        if (mob <= 0.001) continue;
+        var amt = diff * f * per * mob;
         if (amt > 0) amt = Math.min(amt, Rc[k], capH - H[k + 1]);
         else amt = Math.max(amt, -Rc[k + 1], H[k] - capH);
         if (amt === 0) continue;
@@ -477,7 +549,10 @@
         k = j * nx + i;
         var diffY = L[k] - L[k + nx];
         if (diffY === 0) continue;
-        var amtY = diffY * f * per;
+        var mC = wetness(H[k] / per), mD = wetness(H[k + nx] / per);
+        var mobY = Math.min(mC, mD);
+        if (mobY <= 0.001) continue;
+        var amtY = diffY * f * per * mobY;
         if (amtY > 0) amtY = Math.min(amtY, Rc[k], capH - H[k + nx]);
         else amtY = Math.max(amtY, -Rc[k + nx], H[k] - capH);
         if (amtY === 0) continue;

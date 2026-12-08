@@ -269,7 +269,9 @@ export class FluidRenderer {
     this.mat.uniforms.uAspect.value = cssW / Math.max(1, cssH);
     /* 每格多大（CSS 像素）：用来把"厚度 1.0"换算成像素 */
     this.cellPx = Math.min(cssW / gridNx, cssH / gridNy);
-    this.mat.uniforms.uDepthScale.value = Math.max(24, this.cellPx * 6);
+    /* 真正的绝对值在 setDepth 里按本帧 dMax 设置（纹理是归一化的），
+     * 这里只给一个兜底值，尺寸变化后第一帧不至于错。 */
+    if (!(this.depthMax > 0)) this.mat.uniforms.uDepthScale.value = Math.max(24, this.cellPx * 6);
   }
 
   _makeTex(nx, ny) {
@@ -391,6 +393,14 @@ export class FluidRenderer {
     /* 归一化用的绝对厚度：dMax 是物理像素深度，
      * 厚度色带按它换算，倾斜时整体变薄变厚颜色才跟着慢慢变 */
     this._absMax = dMax;
+    /* 纹理里存的是 d/dMax（每帧归一化），着色器要靠 uDepthScale 把它还原成像素。
+     * 这里不能直接用本帧 dMax —— 那样每帧的色带满标都跟着变化，
+     * 倾斜堆积时同一片水边会忽亮忽暗。用一个"名义满标"（约 2.2 倍 H0），
+     * 它会随屏幕尺寸变化，但不随每帧的瞬时堆高抖动。 */
+    if (!(this._nomScale > 0) || Math.abs(this._nomScale / Math.max(24, this.cellPx * 2.2) - 1) > 0.05) {
+      this._nomScale = Math.max(24, this.cellPx * 2.2);
+      this.mat.uniforms.uDepthScale.value = this._nomScale;
+    }
   }
 
   /* 飞溅：屏幕像素坐标 → NDC，直接塞进点精灵缓冲。

@@ -162,8 +162,13 @@ void main() {
   float edge = smoothstep(2.0, 4.5, dpx) * (1.0 - smoothstep(4.5, 11.0, dpx));
   col += uColFoam * edge * 0.22;
 
-  /* 边缘柔和收掉：3px 以内淡出 */
-  float alpha = smoothstep(0.3, 2.2, dpx);
+  /* 边缘柔和收掉：按**插值后的**连续厚度做亚格过渡，而不是逐格判定。
+   * 网格只有 45×73，若 alpha 直接按格心厚度截断，水边就会沿格线排出
+   * 一圈方台阶（手机上看起来就是"马赛克水边"）。
+   * 这里把过渡带放宽到半个格子（cellPx≈11 → 5.5px），并叠一点噪声扰动，
+   * 让等值线不再严格平行于格线。 */
+  float wob = 1.0 - 1.0 * snoise(px / 26.0);        // 0..2 的低频扰动
+  float alpha = smoothstep(0.0, max(2.0, 5.5 + wob * 1.6), dpx);
   fragColor = vec4(col, alpha);
 }
 `;

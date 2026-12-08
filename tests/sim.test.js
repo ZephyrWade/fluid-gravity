@@ -51,8 +51,15 @@ console.log('[2] 静置（正面朝下平放）：水量、液面、重心都稳
   void c; void rowMaxCol;
 
   const up = mk();
-  run(up, 300, 0, 9.81, 9.81);                       // 正面朝上：屏幕内的“下”不是物理低处
-  ok(centroidY(up) > 0.55 && centroidY(up) < 0.9, '正面朝上：水聚向屏幕下方成一滩（但不贴死边缘）', { cy: centroidY(up).toFixed(3) });
+  run(up, 300, 0, 9.81, 9.81);                       // 正面朝上：重力主要在屏幕法向
+  /* 物理事实：屏幕朝上时水只是被压在玻璃上摊成一滩，不会“往屏幕下方淌”。
+   * 旧实现把屏幕内的 gy 当成真实低处，结果水永久堆在底部一条（弦域 70px），
+   * 这正是手机上看到的“堆在一侧 + 横向条纹”。这里断言它必须摊平。 */
+  const uMax = up.stats().depthMax, uMean = up.stats().vol / (up.nx * up.ny * up.per);
+  ok(Math.abs(centroidY(up) - 0.5) < 0.06 && Math.abs(centroidX(up) - 0.5) < 0.06,
+    '正面朝上：水摊平居中（不会堆到屏幕一侧）', { cx: centroidX(up).toFixed(3), cy: centroidY(up).toFixed(3) });
+  ok(uMax < Math.max(28, uMean * 2.6),
+    '正面朝上：没有单侧堆积（最深处不超过均厚 2.6 倍）', { max: uMax.toFixed(1), mean: uMean.toFixed(1) });
 }
 
 console.log('[3] 倾斜 → 水往低位流（四个方向）');
