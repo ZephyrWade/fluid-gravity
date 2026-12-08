@@ -1,9 +1,10 @@
 /* 倾斜流体 —— 离线缓存 */
-var CACHE = 'fluid-gravity-v11';
+var CACHE = 'fluid-gravity-v12';
 var ASSETS = [
   './',
   './index.html',
   './fluid-core.js',
+  './collapse.js',
   './app.js',
   './render3d.js',
   './r_frag.js',
