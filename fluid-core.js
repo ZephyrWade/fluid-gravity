@@ -651,6 +651,20 @@
       if (VY[kB] > 0) VY[kB] = -VY[kB] * rr;
     }
     void H; void per;
+
+    /* —— 静水域去抖 ——
+     * 【整齐的暗点】的根源：水几乎不动的时候，抹平项留给它的那点残余速度
+     * （每格 1~30 px/s，正好是速度场量程的千分之几）渲染层读得到、
+     * 于是每一格都有自己的"流向"。渲染层要把这些逐格流向插值到像素上，
+     * 而纹理只有 45×73 个点，一旦相邻格方向相反，插值出来的位置就成了
+     * 一片死掉的折痕 —— 一格一个，整齐地排成网格，屏幕上就是"整齐黑点"。
+     * 数值上它根本不该算流动：CFL 小于 0.05（每帧靠自身速度走不到 0.04 格）
+     * 的格子直接按静止处理。真正的流动（倾斜、甩动、撞墙）速度远大于此。 */
+    var cfl = Math.min(this.hx, this.hy) / Math.max(1e-6, dt);
+    var VMIN = 0.05 * cfl;
+    for (var kk = 0; kk < VX.length; kk++) {
+      if (VX[kk] * VX[kk] + VY[kk] * VY[kk] < VMIN * VMIN) { VX[kk] = 0; VY[kk] = 0; }
+    }
   };
 
   FluidSim.prototype._pile = function (k, amount, nx) {
@@ -766,13 +780,32 @@
       for (var q = 0; q < dirs.length; q++) H[dirs[q]] += share;
       void m;
     }
+    /* —— 体积回拉（关键修复）——
+     * 倒水动画期间水量是在"往上加"的，sum 每帧都在涨 ——
+     * 那不是误差，是正在倒的水，绝对不能拿去做判据。
+     * 旧写法每帧朝 V0 拉一半，正好把刚倒进去的水又抽走。 */
+    if (this.pour > 0) return;
+    /* 旧写法 kf = 1 + (V0/sum − 1)*0.5 每帧执行：只要水量偏离 V0 一点点，
+     * 就朝 V0 强行拉走一半差值。步骤 / 粒子 / 铺水都会让 V0 与 sum 在
+     * 头几秒里差很多（倒水动画中、reset 之后），于是水量比例呈
+     * 0.74 → 148 → 44 → 13 → 3.9 → 1，大约 4 秒内全部消失。
+     * 这就是"倒满 / 重倒后水异常消失"。
+     *
+     * 正确做法：先看偏差有多大 ——
+     *   · 体积级偏差（>8%）：V0 本身已经不对（例如 reset 后铺水尚未结束），
+     *     以 sum 为准，把 V0 改过来。绝不能去"修正"真实存在的质量。
+     *   · 只有极小偏差（<0.5%，约等于浮点残差）才做温和回拉，
+     *     回拉比例也降到 2%，保证长时间运行不漏水。 */
     var sum = 0;
     for (i = 0; i < n; i++) sum += H[i];
     if (sum > 1e-6) {
-      var kf = 1 + ((this.V0 / sum) - 1) * 0.5;
-      if (!isFinite(kf)) kf = 1;
-      kf = clamp(kf, 0.98, 1.02);
-      for (i = 0; i < n; i++) H[i] *= kf;
+      var dev = this.V0 / sum - 1;
+      if (!isFinite(dev) || Math.abs(dev) > 0.08) {
+        this.V0 = sum;
+      } else if (Math.abs(dev) < 0.005) {
+        var kf = 1 + dev * 0.02;
+        if (isFinite(kf)) { kf = clamp(kf, 0.999, 1.001); for (i = 0; i < n; i++) H[i] *= kf; }
+      }
     }
   };
 
@@ -852,13 +885,32 @@
     /* 输出列优先：idx = i*ny + j，与物理网格一一对应。
      * 深度单位是像素；这里同时把“本帧最深值”也归一化放进第 4 个通道的语义里
      * （调用方负责除以该值）。 */
+    /* —— 孤格清理（治"整齐黑点"）——
+     * 溢出成水包时，个别格子会被邻居的通量挤成"有水的格子旁边一圈空"，
+     * 或者反过来留下一个孤零零的 0 深度格。这些格子在纹理里只有 1 个像素宽，
+     * 双线性插值到屏幕上就是一颗硬边暗点，而且因为跟着网格走，排得整整齐齐。
+     * 这里把"周边都没有邻居"的孤格当作噪声直接清成 0（物理场不动，
+     * 只影响这一帧的取样）。判据用第一遍统计出来的湿格数，开销 O(n)。 */
+    var wetN = 0, wetCnt = new Uint8Array(nx * ny);
+    for (var v0 = 0; v0 < nx * ny; v0++) {
+      if (H[v0] * inv > 1.5) { wetCnt[v0] = 1; wetN++; }
+    }
     var tin = 0.6 * m, dMax = 0;
     for (var j = 0; j < ny; j++) {
       var base = j * nx;
       for (var i = 0; i < nx; i++) {
         var v = H[base + i] * inv;
         if (v < 0) v = 0;
-        if (v < tin) v = 0; else if (v > dMax) dMax = v;
+        if (v < tin) v = 0;
+        else if (wetCnt[base + i]) {
+          var nb = 0;
+          if (i > 0 && wetCnt[base + i - 1]) nb++;
+          if (i < nx - 1 && wetCnt[base + i + 1]) nb++;
+          if (base > 0 && wetCnt[base - nx + i]) nb++;
+          if (base + nx < nx * ny && wetCnt[base + nx + i]) nb++;
+          if (nb === 0 && v < 3.0) v = 0;      // 孤格：一像素宽的孤豆
+        }
+        if (v > dMax) dMax = v;
         out[i * ny + j] = v;
       }
     }
