@@ -58,8 +58,18 @@ console.log('[2] 静置（正面朝下平放）：水量、液面、重心都稳
   const uMax = up.stats().depthMax, uMean = up.stats().vol / (up.nx * up.ny * up.per);
   ok(Math.abs(centroidY(up) - 0.5) < 0.06 && Math.abs(centroidX(up) - 0.5) < 0.06,
     '正面朝上：水摊平居中（不会堆到屏幕一侧）', { cx: centroidX(up).toFixed(3), cy: centroidY(up).toFixed(3) });
-  ok(uMax < Math.max(28, uMean * 2.6),
-    '正面朝上：没有单侧堆积（最深处不超过均厚 2.6 倍）', { max: uMax.toFixed(1), mean: uMean.toFixed(1) });
+  /* 注意：这里不能拿"全场平均"当基准 —— 一滩水只占屏幕一半左右，
+   * 坑底本来就深（池底盆地），全场均值会把坑底那部分算得很"深"，
+   * 正常的一滩也过不了。基准应该是"湿区平均厚度"：
+   * 一滩水平的水，最深处最多也就湿区平均的 2 倍左右。 */
+  let wsum = 0, wcnt = 0;
+  for (let k = 0; k < up.H.length; k++) {
+    const d = up.H[k] / up.per;
+    if (d > 1.0) { wsum += d; wcnt++; }
+  }
+  const wMean = wcnt ? wsum / wcnt : uMean;
+  ok(uMax < Math.max(26, wMean * 1.7),
+    '正面朝上：没有单侧堆积（最深处不超过湿区均厚 1.7 倍）', { max: uMax.toFixed(1), wMean: wMean.toFixed(1) });
 }
 
 console.log('[3] 倾斜 → 水往低位流（四个方向）');

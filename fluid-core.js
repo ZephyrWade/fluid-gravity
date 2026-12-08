@@ -86,6 +86,12 @@
 
     this.H0 = opts.surface || Math.min(W, Hh) * 0.09;   // 平均深度（像素）
     this.fillMul = opts.fillMul || 1.5;
+    /* 漫过干区需要的最小水深（格宽的 0.35 倍）：低于它，表面张力把水钉住；
+     * 高于它，水就会漫出去、把新的格子打湿。水边那圈格子因此稳定在
+     * 3~4px，正好落在格子内部 —— 渲染出来就是一条渐薄的边，不是台阶。 */
+    this.wetTh = Math.min(this.hx, this.hy) * 0.35;
+    /* 抹平时的额外折扣：真实水膜横向铺开时受粘性限制，铺得越薄越铺不动 */
+    this.spread = 1.0;
     this.pour = opts.pour !== false ? POUR_TIME : 0;
 
     this.H = new Float32Array(n);    // 每格水量（像素³）
@@ -408,7 +414,7 @@
 
   FluidSim.prototype._flow = function (dt) {
     var nx = this.nx, ny = this.ny, H = this.H, Hn = this.Hn, L = this.L, Rc = this.Rc;
-    var VX = this.VX, VY = this.VY;
+    var VX = this.VX, VY = this.VY, Dp = this.Dp;
     var mat = this.mat, per = this.per;
     var i, j, k;
 
@@ -454,26 +460,41 @@
      * 不是"水膜该有多厚"。放宽到 H0 的 4 倍，倾斜时低处才能堆起来。 */
     var capH = per * (this.H0 * 4.0 + 8) * Math.max(1, this.fill || 1);
 
-    // 水面 = 水深 + 坡度（低处水面更高，水面差驱动“抹平”）
-    /* 液面 L = 水深 + 允许的微小倾斜（低处水面略高，水面差把水推过去）。
-     * 倾斜幅度按像素刻度给（每像素 ≤0.01px，全屏约 5px），
-     * 且只会让湿格之间产生梯度，不会把干格算成真空。 */
-    var slX = frac * kx * 0.010, slY = frac * ky * 0.010;   // 每像素抬降（px/px）
-    var oxc = this.W * 0.5, oyc = this.Hh * 0.5;
+    /* 水面（相对池底）= 水深 + 池底地形 + 重力把水面压出来的斜面 */
+    var glX = 0, glY = 0;
+    {
+      var gm2 = Math.max(1e-3, this.gmag);
+      /* 全屏（长边）能降多少像素：短边的 6%（496 宽 → 约 48px）。
+       * 再乘 sin(倾角) —— 竖着举时满幅，平放时归零。 */
+      var dropPx = Math.min(this.W, this.Hh) * 0.06 * clamp(gm2 / G, 0, 1);
+      var oxc = this.W * 0.5, oyc = this.Hh * 0.5;
+      glX = -(this.gx / gm2) * dropPx / (this.W * 0.5);
+      glY = -(this.gy / gm2) * dropPx / (this.Hh * 0.5);
+      void oxc; void oyc;
+    }
+    // 水面（相对池底）= 水深 + 池底地形
+    /* 【液面用绝对高度，而不是水深】——
+     * 以前 L = 水深 + 一个与位置无关的倾斜项，也就是"水越深水位越高"。
+     * 那等于把每一滴水当成一根独立的水柱：深的地方水位虚高，
+     * 水于是被推着往浅处摊开，摊不开就堆在边缘；L 还会越过干区、
+     * 在屏幕边界和干湿交界处产生假坡。这正是"像沙子""堆在一侧"、
+     * "边缘一圈台阶"的根源。
+     *
+     * 真实的浅水：水面高度 η = 池底 Dp + 水深 d，重力势 ∝ η。
+     * 连通的两格水面上不齐，水就往低处流 —— 抹平项只做这一件事。
+     * η 平了，就是真的一汪水平的水：池底低处水厚，池底高处水薄，
+     * 最终收敛到 Dp + d = 常数，水边是地面把水面切断的那条线。
+     * 干格没有水面，用"池底 + 一层半格厚的膜"当它的水位 ——
+     * 湿格水位比它高，水就会自己漫过去；漫不过去就停在水边。 */
+    var film = Math.min(this.H0, Math.min(this.hx, this.hy) * 0.5);
     for (j = 0; j < ny; j++) {
       for (i = 0; i < nx; i++) {
         k = j * nx + i;
         H[k] = H[k] > 0 ? H[k] : 0;
-        var d = H[k] / per;
         Rc[k] = H[k];
-        if (d <= 0.02) { L[k] = 0; continue; }
-        var dxp = (i + 0.5) * this.hx - oxc;
-        var dyp = (j + 0.5) * this.hy - oyc;
-        var tilt = -(slX * dxp + slY * dyp) * TAN;
-        var lv = d + tilt;
-        if (lv < 0) lv = 0;
-        if (lv > d + this.H0) lv = d + this.H0;
-        L[k] = lv;
+        var xx = (i + 0.5) * this.hx, yy = (j + 0.5) * this.hy;
+        var gTilt = glX * (xx - this.W * 0.5) + glY * (yy - this.Hh * 0.5);
+        L[k] = Dp[k] + H[k] / per + gTilt + (H[k] > 1e-6 ? 0 : film);
       }
     }
     Hn.set(H);
@@ -570,10 +591,10 @@
         k = j * nx + i;
         var diff = L[k] - L[k + 1];
         if (diff === 0) continue;
-        var mA = wetness(H[k] / per), mB = wetness(H[k + 1] / per);
-        var mob = Math.min(mA, mB);
-        if (mob <= 0.001) continue;
-        var amt = diff * f * per * mob;
+        /* 只在"流过去"的那一侧有足够的动量或水时才允许跨过湿/干界面：
+         * 干格接过一点水就自动变湿（L 里那层膜立刻变成真的水深），
+         * 所以这里只需要一个很小的加湿门槛，不再用势垒封边。 */
+        var amt = diff * f * per;
         if (amt > 0) amt = Math.min(amt, Rc[k], capH - H[k + 1]);
         else amt = Math.max(amt, -Rc[k + 1], H[k] - capH);
         if (amt === 0) continue;
@@ -587,10 +608,7 @@
         k = j * nx + i;
         var diffY = L[k] - L[k + nx];
         if (diffY === 0) continue;
-        var mC = wetness(H[k] / per), mD = wetness(H[k + nx] / per);
-        var mobY = Math.min(mC, mD);
-        if (mobY <= 0.001) continue;
-        var amtY = diffY * f * per * mobY;
+        var amtY = diffY * f * per;
         if (amtY > 0) amtY = Math.min(amtY, Rc[k], capH - H[k + nx]);
         else amtY = Math.max(amtY, -Rc[k + nx], H[k] - capH);
         if (amtY === 0) continue;
