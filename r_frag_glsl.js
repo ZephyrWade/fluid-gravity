@@ -92,16 +92,61 @@ vec3 snoiseD(vec2 v) {
 /* 只要值（给池底用的低频分量） */
 float snoise(vec2 v) { return snoiseD(v).x; }
 
+/* =============================================================
+ *  渲染层细分：治"水边台阶"和"整齐黑点"
+ *
+ *  物理网格只有 45×73、每格 11 个屏幕像素。以前直接用 rawUV()（按格心
+ *  取值的双线性插值）求梯度，水面的法线就被切成一片片"平的方块"：
+ *  格线处法线突变 → 高光在格子边界上断成一串亮斑/暗点，
+ *  因为跟着网格走，排得整整齐齐 —— 这就是"整齐黑点"。
+ *  水边同理：按格心插值出来是一条 11px 宽的硬边，走向又是格子坐标轴。
+ *
+ *  这里做与顶点着色器**完全一致**的插值：把每格深度当成顶点数据，
+ *  片元处按同样方式双线性插值（dInterp），再叠一层与网格同周期、
+ *  在格点上取极值的解析平滑项（latticeSmooth），把双线性曲面在格线处
+ *  的折角抹平。求梯度时再往四周多取一个屏幕像素 —— 于是水边和明暗都
+ *  是连续曲线，不再贴着格线走。
+ * ============================================================= */
+float dInterp(vec2 uv) {
+  /* 顶点位置：顶点 i 在 (i + 0.5)/N。先把片元位置换算成"以第一格中点为原点"，
+   * 再取 floor 就落在正确的两个顶点之间（差半个格子会让整幅网格平移）。 */
+  vec2 q = uv * uTexSize - 0.5;
+  vec2 c0 = floor(q);
+  vec2 f = q - c0;
+  ivec2 i0 = ivec2(c0);
+  float a = rawAt(i0);
+  float b = rawAt(i0 + ivec2(1, 0));
+  float c = rawAt(i0 + ivec2(0, 1));
+  float d = rawAt(i0 + ivec2(1, 1));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+/* 与网格同周期的平滑项：格点处为 0、格心最大，系数取 1/8 时
+ * 能把双线性插值的二阶不连续压掉大半，又不改变整体起伏 */
+float latticeSmooth(vec2 uv) {
+  vec2 p = uv * uTexSize - 0.5;
+  vec2 f = p - floor(p);
+  vec2 w = sin(f * 3.14159265) * sin(f * 3.14159265);
+  return w.x * w.y;
+}
+
+/* 细分后的厚度（纹理单位 0..1）：顶点插值 + 格内平滑 */
+float depthSub(vec2 uv) {
+  return dInterp(uv) + 0.125 * (rawUV(uv) - dInterp(uv)) * latticeSmooth(uv);
+}
+
 void main() {
   vec2 uv = look(vUv);
   float zoom = max(uZoom, 1.0);
   vec2 px = vUv * vec2(uAspect, 1.0) * 900.0;
 
-  float dpx = rawUV(uv) * uDepthScale;          // 这一处多少像素厚
+  float dpx = depthSub(uv) * uDepthScale;        // 这一处多少像素厚（已细分）
   if (dpx < 0.3) discard;
 
   /* ---------------- 坡度（真实像素高度，不乘任何夸张） ---------------- */
-  vec2 dd = uTexel * 1.7 / zoom;
+  /* 梯度步长取 1 个格子（不是 1.7 格）：细分之后 1 格以内的曲率也能表达，
+   * 水面才有圆润的坡度，而不是一整块平的地方突然起高光。 */
+  vec2 dd = uTexel / zoom;
   vec2 grad = depthGrad(uv, dd);
   float gx = grad.x * uDepthScale * zoom;
   float gy = grad.y * uDepthScale * zoom;
