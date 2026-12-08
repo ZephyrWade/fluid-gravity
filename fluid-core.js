@@ -118,6 +118,9 @@
     this.mode = 0;
     this.orient = 0;
     this._ever = false;
+    /* gz 符号：0 = 还没判出来，1 = 朝上为正，-1 = 朝上为负 */
+    this._gzFlip = 0;
+    this._gzVote = 0;
 
     this.x0 = 0; this.x1 = 0; this.y0 = 0; this.y1 = 0;
     this._shape(0);
@@ -279,27 +282,54 @@
    *   流体就静静躺在中间（跟真机一致）。正面朝下时才是“屏幕下 = 地面”。 */
   FluidSim.prototype._screenGravity = function (gx, gy, gz) {
     if (typeof gz !== 'number' || !isFinite(gz)) return [gx, gy];
-    var frac = clamp(-gz / G, 0, 1);              // 1 = 正面朝上，0 = 正面朝下
-    var f = 1 - 0.992 * frac;                       // 朝上时屏幕内重力只留 3%
+    /* 1 = 正面朝上，0 = 正面朝下 */
+    var frac = clamp((this._upFrac(gx, gy, gz) - 0.55) / 0.40, 0, 1);
+    var f = 1 - 0.992 * clamp((frac - 0.55) / 0.40, 0, 1);   // 朝上时屏幕内重力只留 3%
     return [gx * f, gy * f];
+  };
+
+  /* "屏幕朝上"的程度 0..1。符号还没定案时返回 -1，表示"不知道"，
+   * 交给调用方用别的方式兜底。 */
+  FluidSim.prototype._upFrac = function (gx, gy, gz) {
+    if (typeof gz !== 'number' || !isFinite(gz)) return -1;
+    if (this._gzFlip > 0) return clamp(gz / G, 0, 1);
+    if (this._gzFlip < 0) return clamp(-gz / G, 0, 1);
+    return -1;
   };
 
   FluidSim.prototype.step = function (dt, gx, gy, gz) {
     dt = clamp(dt, 1e-3, 1 / 30);
     this.time += dt;
+    /* 传感器原始重力在屏幕坐标系里的模：判断"屏幕内重力有多大"
+     * 必须在任何打折之前取 */
 
     var gg = this._screenGravity(gx, gy, gz);
     gx = gg[0]; gy = gg[1];
     /* 法向重力占"全重力"的比例：0 = 屏幕正对地面（竖着举），1 = 屏幕朝上。
      * 池底斜面强度跟着它走 —— 平放时水能堆成一滩，竖着举时摊平。 */
-    /* gz 的符号：与 app.js 一致 —— screenUp = −a.z，屏幕朝上平放时 a.z≈−9.81，
-     * 所以传入的 gz 朝上为正、朝下为负。 */
-    if (typeof gz === 'number' && isFinite(gz)) {
-      var fz = clamp(gz / G, 0, 1);
-      this.normG = this.normG == null ? fz : this.normG + (fz - this.normG) * 0.06;
-    } else if (this.normG == null) {
-      this.normG = 0.35;
+    /* gz 的符号由 _upFrac 自动判决（见上）。 */
+    /* —— 屏幕朝上 / 朝下 ——
+     * 竖着举时屏幕平面内的重力 ≈ 满重力、gz ≈ 0；
+     * 平放时屏幕平面内的重力 ≈ 0、gz ≈ ±满重力。
+     * 判"平放"完全不需要符号（只看屏幕内重力有多大）。
+     * 判"朝上还是朝下"才需要符号，而各浏览器的 gz 符号约定并不统一，
+     * 所以先投票定案（约 1 秒）；定案前一律按"朝上"处理 ——
+     * 朝上 = 水摊平，是安全的默认值，判错也只会多摊一会儿，
+     * 绝不会把水整个泼到屏幕底边（那是"堆在一侧"的直接原因）。 */
+    var rawXY = Math.sqrt(gx * gx + gy * gy);
+    if (this._gzFlip === 0 && rawXY < 0.4 * G && Math.abs(gz) > 0.5 * G) {
+      this._gzVote += (gz > 0 ? 1 : -1);
+      if (Math.abs(this._gzVote) >= 60) this._gzFlip = this._gzVote > 0 ? 1 : -1;
     }
+    var fz;
+    if (this._gzFlip !== 0) {
+      fz = clamp((this._gzFlip > 0 ? gz : -gz) / G, 0, 1);
+    } else {
+      var flatness = clamp(1 - rawXY / (0.55 * G), 0, 1);
+      fz = flatness > 0.5 ? 1 : 0;
+    }
+    var kf = this._gzFlip !== 0 ? 0.06 : 0.05;
+    this.normG = this.normG == null ? fz : this.normG + (fz - this.normG) * kf;
 
     // —— 屏幕方向映射：竖屏时画面旋转 90°，重力的“下”是屏幕左右 ——
     var sgx = gx, sgy = gy;
@@ -466,7 +496,7 @@
       var gm2 = Math.max(1e-3, this.gmag);
       /* 全屏（长边）能降多少像素：短边的 6%（496 宽 → 约 48px）。
        * 再乘 sin(倾角) —— 竖着举时满幅，平放时归零。 */
-      var dropPx = Math.min(this.W, this.Hh) * 0.06 * clamp(gm2 / G, 0, 1);
+      var dropPx = Math.min(this.W, this.Hh) * (this._dropScale || 0.30) * clamp(gm2 / G, 0, 1);
       var oxc = this.W * 0.5, oyc = this.Hh * 0.5;
       glX = -(this.gx / gm2) * dropPx / (this.W * 0.5);
       glY = -(this.gy / gm2) * dropPx / (this.Hh * 0.5);
