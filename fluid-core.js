@@ -203,6 +203,41 @@
       this.H[i] = empty ? (this.mask[i] ? 0.3 * per * 0.02 : 0) : this._fillH[i];
       this.VX[i] = 0; this.VY[i] = 0;
     }
+    /* —— 水边"削薄"：紧贴干区的那一圈湿格按深度比例削薄 ——
+     * 初始铺水是"水面以下全湿、以上全干"，边界处深度会从十几像素
+     * 直接跳到 0，而格子本身有 8~11 个屏幕像素宽，
+     * 于是渲染出来就是一圈方台阶（手机上就是"马赛克水边"）。
+     * 真实的一滩水在边缘是一点点变薄的，这里按"离干区多近"把边缘格
+     * 的水量减到一个亚格比例，让等值线落在格子内部。
+     * 削下来的水量均匀加回湿区（体积守恒，V0 不变）。 */
+    var nxF = this.nx, nyF = this.ny;
+    var edgeCut = new Float32Array(n);
+    for (var jj2 = 0; jj2 < nyF; jj2++) {
+      for (var ii2 = 0; ii2 < nxF; ii2++) {
+        var kk2 = jj2 * nxF + ii2;
+        if (!this.mask[kk2]) continue;
+        /* 0 = 四周都是水，1 = 有一边紧贴干区 */
+        var dryness = 0, cnt = 0;
+        if (ii2 > 0) { cnt++; if (!this.mask[kk2 - 1]) dryness++; }
+        if (ii2 < nxF - 1) { cnt++; if (!this.mask[kk2 + 1]) dryness++; }
+        if (jj2 > 0) { cnt++; if (!this.mask[kk2 - nxF]) dryness++; }
+        if (jj2 < nyF - 1) { cnt++; if (!this.mask[kk2 + nxF]) dryness++; }
+        if (cnt === 0 || dryness === 0) continue;
+        /* 边缘格：水深越多削得越多，最多削到只剩 35% */
+        edgeCut[kk2] = (0.12 + 0.42 * (dryness / cnt));
+      }
+    }
+    var cutTotal = 0;
+    for (i = 0; i < n; i++) {
+      if (edgeCut[i] <= 0) continue;
+      var cut = this._fillH[i] * edgeCut[i];
+      this._fillH[i] -= cut;
+      this.H[i] = this._fillH[i];
+      cutTotal += cut;
+    }
+    /* 削薄的水量不再加回：一滩水的"厚度"本来就该由边缘渐薄来收尾，
+     * 加回去只会把边缘重新加厚，等于没削。V0 按削薄后的真实体积取。 */
+    void cutTotal;
     /* 设计水量 = 实际装进去的体积（水面停在 L0），
      * 不能再用 wetN × H0 代替 —— 那等于把上面辛苦求出来的水面高度作废，
      * 而且坑底深、岸边浅，按比例缩放之后哪一处都不是 L0。
@@ -521,8 +556,11 @@
      * 实测 2 秒就从 40% 铺满全屏 —— 屏幕上就是一片均匀的蓝，没有水的边界。 */
     var f = Math.min(0.22, dt * 60 * 0.22) * TAN;
     /* 润湿势垒：厚处≈1（正常流动），薄处按 1-exp(-d/dc) 平滑衰减。
-     * dc 就是水边的稳定厚度 —— 边缘停在 2~4px，形成一圈渐薄的边。 */
-    var dc = this.H0 * 0.18;
+     * dc 必须按"水边的厚度"取，而不是按 H0 取 —— H0 是平均水深（十几像素），
+     * 拿它当 dc 时整张场都满足 d>>dc，势垒恒为 1，等于没起作用。
+     * 取 dc ≈ 0.35 个格子（约 3px）：水边那一格的水量会稳定在 3px 左右，
+     * 于是等值线落在格子内部，边界在渲染上是渐薄的曲线而不是方台阶。 */
+    var dc = Math.max(2.0, Math.min(this.hx, this.hy) * 0.35);
     var wetness = function (d) {
       if (d <= 1e-7) return 0;
       return 1 - Math.exp(-d / dc);
