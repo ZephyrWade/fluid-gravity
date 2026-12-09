@@ -930,34 +930,32 @@
   FluidSim.prototype.sampleDepth = function (out, m) {
     m = m || 1;
     var nx = this.nx, ny = this.ny, H = this.H, inv = 1 / this.per;
-    /* 输出列优先：idx = i*ny + j，与物理网格一一对应。
-     * 深度单位是像素；这里同时把“本帧最深值”也归一化放进第 4 个通道的语义里
-     * （调用方负责除以该值）。 */
-    /* —— 孤格清理（治"整齐黑点"）——
-     * 溢出成水包时，个别格子会被邻居的通量挤成"有水的格子旁边一圈空"，
-     * 或者反过来留下一个孤零零的 0 深度格。这些格子在纹理里只有 1 个像素宽，
-     * 双线性插值到屏幕上就是一颗硬边暗点，而且因为跟着网格走，排得整整齐齐。
-     * 这里把"周边都没有邻居"的孤格当作噪声直接清成 0（物理场不动，
-     * 只影响这一帧的取样）。判据用第一遍统计出来的湿格数，开销 O(n)。 */
-    var wetN = 0, wetCnt = new Uint8Array(nx * ny);
-    for (var v0 = 0; v0 < nx * ny; v0++) {
-      if (H[v0] * inv > 1.5) { wetCnt[v0] = 1; wetN++; }
-    }
-    var tin = 0.6 * m, dMax = 0;
+    /* 输出列优先：idx = i*ny + j，与物理网格一一对应；深度单位是像素。 */
+    /* —— 取样时把"整格跳变"抹成连续高度 ——
+     * 物理网格一格 11 个屏幕像素，一格之内没有任何起伏；渲染按格心双线性
+     * 插值，于是每格中心附近那条像素看到的都是格心的值。水边 / 陡墙恰恰
+     * 全落在"格心处的值"这条线上，按格心截断就会沿格子排出一排方正的
+     * 黑点（"整齐黑点"）。
+     *
+     * 这里做一次 3x3 加权平均（中心 4、边 2、角 1，共 16）：
+     *   · 水边：值落在 (0, 格心值) 之间，插值出来是一条斜楔，不再是硬跳；
+     *   · 陡墙：墙上一格深一格浅时被按平，不会出现"一条深、一条浅"；
+     *   · 平坦地带：每格数值一样，平均等于自身，按原样不变。
+     * 只影响渲染取样，物理场不动（体积、能量都不受影响）。 */
+    var dMax = 0;
     for (var j = 0; j < ny; j++) {
-      var base = j * nx;
       for (var i = 0; i < nx; i++) {
-        var v = H[base + i] * inv;
+        var k = j * nx + i;
+        var c = H[k] * 4;
+        var xm = i > 0 ? k - 1 : k, xp = i < nx - 1 ? k + 1 : k;
+        var ym = j > 0 ? k - nx : k, yp = j < ny - 1 ? k + nx : k;
+        c += (H[xm] + H[xp] + H[ym] + H[yp]) * 2;
+        c += H[(i > 0 && j > 0) ? k - nx - 1 : k];
+        c += H[(i < nx - 1 && j > 0) ? k - nx + 1 : k];
+        c += H[(i > 0 && j < ny - 1) ? k + nx - 1 : k];
+        c += H[(i < nx - 1 && j < ny - 1) ? k + nx + 1 : k];
+        var v = c / 16 * inv;
         if (v < 0) v = 0;
-        if (v < tin) v = 0;
-        else if (wetCnt[base + i]) {
-          var nb = 0;
-          if (i > 0 && wetCnt[base + i - 1]) nb++;
-          if (i < nx - 1 && wetCnt[base + i + 1]) nb++;
-          if (base > 0 && wetCnt[base - nx + i]) nb++;
-          if (base + nx < nx * ny && wetCnt[base + nx + i]) nb++;
-          if (nb === 0 && v < 3.0) v = 0;      // 孤格：一像素宽的孤豆
-        }
         if (v > dMax) dMax = v;
         out[i * ny + j] = v;
       }
