@@ -135,19 +135,70 @@ float depthSub(vec2 uv) {
   return dInterp(uv) + 0.125 * (rawUV(uv) - dInterp(uv)) * latticeSmooth(uv);
 }
 
+/* =============================================================
+ *  自适应抹平：只在"格子之间明显不平"的地方动手
+ *
+ *  物理网格每格 11 个屏幕像素。平滑的水面（或按面积平均出来的池底）
+ *  跨格只差一两个像素，插值本身就是圆的；可一旦格子之间跳得很厉害
+ *  （满档倾斜时水面被切成一块块"梯田"、堆积带的宽度只有 1~2 格），
+ *  渲染就照着格子画台阶、画锯齿 —— 手机上就是那排"整齐黑点"。
+ *
+ *  这里用 3×3 的软模糊（高斯权重）和原值按"不平程度"混合：
+ *    不平 < 5px  → 完全不动（平水面、池底、水边都不变）
+ *    不平 > 19px → 基本全抹（梯田被压成一条连续的斜坡）
+ *  平滑量永远不超过原值的一半，所以再陡的墙也只会被压平一点，
+ *  不会凭空多出或者抹掉一片水。
+ * ============================================================= */
+float soft3(vec2 uv) {
+  vec2 t = uTexel;
+  float s = rawUV(uv) * 4.0;
+  s += (rawUV(uv + vec2(t.x, 0.0)) + rawUV(uv - vec2(t.x, 0.0)) +
+        rawUV(uv + vec2(0.0, t.y)) + rawUV(uv - vec2(0.0, t.y))) * 2.0;
+  s += rawUV(uv + t) + rawUV(uv + vec2(-t.x, t.y)) +
+       rawUV(uv + vec2(t.x, -t.y)) + rawUV(uv - t);
+  return s * (1.0 / 16.0);
+}
+
+/* 返回厚度（纹理单位，可超过 1，因为 3×3 平均会把格点处的值抬高） */
+float depthSmooth(vec2 uv) {
+  float d = depthSub(uv);
+  float s = soft3(uv);
+  float rough = abs(s - d) * uDepthScale;          // 像素
+  float w = smoothstep(5.0, 19.0, rough);
+  return mix(d, min(s, d * 1.5), w);
+}
+
+/* 坡度：先算原始厚度的差分，再按同样的"不平程度"往更宽的步长上拉。
+ * 台阶在原始尺度上是一串正负交替的大值，一平均就互相抵消成 0 —— 于是
+ * 梯田不再被切成明暗条纹，而是一条粗细变化的坡。 */
+vec2 depthGrad2(vec2 uv, vec2 d) {
+  vec2 g0 = depthGrad(uv, d);
+  vec2 g1 = depthGrad(uv, d * 2.0);
+  float rough = abs(soft3(uv) - depthSub(uv)) * uDepthScale;
+  float w = smoothstep(5.0, 19.0, rough);
+  vec2 g = mix(g0, g1, w);
+  float m = length(g);
+  if (m > 0.6) g *= 0.6 / m;                       // 法线别被台阶顶翻
+  return g;
+}
+
+/* 调试开关：只在现场调参时改，不进正式版 */
+uniform float uT_snap;
+uniform float uT_lit;
+uniform float uT_alpha;
 void main() {
   vec2 uv = look(vUv);
   float zoom = max(uZoom, 1.0);
   vec2 px = vUv * vec2(uAspect, 1.0) * 900.0;
 
-  float dpx = depthSub(uv) * uDepthScale;        // 这一处多少像素厚（已细分）
+  float dpx = depthSmooth(uv) * uDepthScale;        // 这一处多少像素厚（已细分+自适应抹平）
   if (dpx < 0.3) discard;
 
   /* ---------------- 坡度（真实像素高度，不乘任何夸张） ---------------- */
   /* 梯度步长取 1 个格子（不是 1.7 格）：细分之后 1 格以内的曲率也能表达，
    * 水面才有圆润的坡度，而不是一整块平的地方突然起高光。 */
   vec2 dd = uTexel / zoom;
-  vec2 grad = depthGrad(uv, dd);
+  vec2 grad = depthGrad2(uv, dd);
   float gx = grad.x * uDepthScale * zoom;
   float gy = grad.y * uDepthScale * zoom;
   /* 坡度再叠一层很轻的噪声起伏，让镜面高光不是一条死线的等值线。
