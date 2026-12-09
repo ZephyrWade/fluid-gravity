@@ -19,10 +19,12 @@
 import * as THREE from './vendor/three.module.js';
 import { FRAG } from './r_frag.js';
 
-/* 飞溅点精灵：顶点只带位置（NDC）和亮度、大小，片元画柔边圆 */
-const SPLASH_VERT = `attribute float aSize;
-attribute float aBright;
-varying float vBright;
+/* 飞溅点精灵：顶点只带位置（NDC）和亮度、大小，片元画柔边圆。
+ * 写法是 GLSL3（in/out、gl_PointCoord 在 GLSL3 里原生就有），
+ * 配合下面 spMat 的 glslVersion: THREE.GLSL3；不要再换回 attribute/varying。 */
+const SPLASH_VERT = `in float aSize;
+in float aBright;
+out float vBright;
 void main() {
   vBright = aBright;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
@@ -30,7 +32,8 @@ void main() {
 }`;
 const SPLASH_FRAG = `precision highp float;
 uniform vec3 uColor;
-varying float vBright;
+in float vBright;
+out vec4 fragColor;
 void main() {
   vec2 q = gl_PointCoord - 0.5;
   float r = length(q) * 2.0;
@@ -38,7 +41,7 @@ void main() {
   float soft = 1.0 - smoothstep(0.35, 1.0, r);
   float core = 1.0 - smoothstep(0.0, 0.45, r);
   vec3 c = uColor * (0.75 + 0.45 * vBright) + core * 0.10;
-  gl_FragColor = vec4(c, soft * vBright);
+  fragColor = vec4(c, soft * vBright);
 }`;
 
 /* 顶点：网格铺满 [-1,1]²，屏幕坐标直接当 NDC 用（正交相机 ±1） */
@@ -230,7 +233,12 @@ export class FluidRenderer {
       depthTest: false,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      glslVersion: null
+      /* 飞溅点精灵在 WebGL2 下**必须**声明 GLSL3：r160 里材质没写 glslVersion 时，
+       * 后面的液面材质（GLSL3）一编译成程序，渲染器就切到 GL3 模式，
+       * 这个还在用 attribute/varying/gl_FragColor 的 GLSL1 着色器就被整条丢掉
+       * （探针实测：THREE.WebGLProgram: Shader Error — Fragment shader is not compiled）。
+       * 后果是撞墙/坍塌时溅出来的粒子一颗都不画。 */
+      glslVersion: THREE.GLSL3
     });
     this.splashes = new THREE.Points(spGeo, this.spMat);
     this.splashes.frustumCulled = false;
