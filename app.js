@@ -89,8 +89,10 @@
    *  尺寸
    * ---------------------------------------------------------- */
   function resize() {
-    var vw = Math.max(200, window.innerWidth);
-    var vh = Math.max(200, window.innerHeight);
+    /* 水盆多大 = 布局视口（innerWidth/innerHeight）。画布按这个尺寸铺满，
+     * 触摸/点击也按画布的实际矩形换算（见 toWorld），两边用同一套尺寸。 */
+    var vw = Math.max(200, Math.round(window.innerWidth || 200));
+    var vh = Math.max(200, Math.round(window.innerHeight || 200));
     S.vw = vw; S.vh = vh;
     S.dpr = Math.min(S.dprCap, Math.max(1, window.devicePixelRatio || 1));
     S.W = vw; S.H = vh;
@@ -127,7 +129,6 @@
     canvas.height = Math.round(vh * S.dpr);
     canvas.style.width = vw + 'px';
     canvas.style.height = vh + 'px';
-
     if (R) {
       R.setSize(vw, vh, tx, ty, S.dpr);
       applyPalette();
@@ -396,18 +397,32 @@
    *  交互
    * ---------------------------------------------------------- */
   var tap = { t: 0, x: 0, y: 0, n: 0 };
-  function toWorld(cx, cy) {
+  /* 触摸/点击 → 水盆坐标。
+   * 用 pointer 事件自带的 offsetX/offsetY：它**相对事件目标元素的内容框**，
+   * 浏览器已经替我们扣掉了工具栏、滚动、定位偏移；clientX 则是相对整个
+   * 视口的，两者在手机上经常差一截（画面偏左下、点这儿冒那儿多半就是它）。
+   * 只有在拿不到 offset 的浏览器里才退回 clientX - 画布矩形。 */
+  function toWorld(e) {
+    var w = S.W, h = S.H;
+    var ox = e && e.offsetX, oy = e && e.offsetY;
+    if (typeof ox === 'number' && typeof oy === 'number' && isFinite(ox) && isFinite(oy)) {
+      var el = e.currentTarget || canvas;
+      var cw = (el && el.clientWidth) || w;
+      var ch = (el && el.clientHeight) || h;
+      return { x: ox / cw * w, y: oy / ch * h };
+    }
     var r = canvas.getBoundingClientRect();
+    var cx = e ? e.clientX : 0, cy = e ? e.clientY : 0;
     return {
-      x: (cx - r.left) / Math.max(1, r.width) * S.W,
-      y: (cy - r.top) / Math.max(1, r.height) * S.H
+      x: (cx - r.left) / Math.max(1, r.width) * w,
+      y: (cy - r.top) / Math.max(1, r.height) * h
     };
   }
 
   var dragging = false;
   canvas.addEventListener('pointerdown', function (e) {
     if (!S.auto) requestSensor();
-    var p = toWorld(e.clientX, e.clientY);
+    var p = toWorld(e);
     var now = performance.now();
     if (now - tap.t < 300 && Math.hypot(p.x - tap.x, p.y - tap.y) < Math.min(S.W, S.H) * 0.3) tap.n++;
     else tap.n = 1;
@@ -426,7 +441,7 @@
 
   canvas.addEventListener('pointermove', function (e) {
     if (!dragging) return;
-    var p = toWorld(e.clientX, e.clientY);
+    var p = toWorld(e);
     S.sim.poke(p.x, p.y, 0.35);
   }, { passive: true });
 
@@ -537,6 +552,18 @@
   /* ------------------------------------------------------------
    *  启动
    * ---------------------------------------------------------- */
+  /* 合并连续的尺寸变化：视觉视口在工具栏动画期间会连发几十次事件，
+   * 每次重建物理网格会卡。只在尺寸真的变了才重建。 */
+  var rsTimer = 0;
+  function scheduleResize() {
+    if (rsTimer) return;
+    rsTimer = setTimeout(function () {
+      rsTimer = 0;
+      var w = Math.max(200, Math.round(window.innerWidth || 200));
+      var h = Math.max(200, Math.round(window.innerHeight || 200));
+      if (w !== S.W || h !== S.H) resize();
+    }, 160);
+  }
   function boot() {
     initRenderer();
     resize();
@@ -561,6 +588,11 @@
     if (fs) fs.addEventListener('click', toggleFullscreen);
 
     window.addEventListener('resize', function () { setTimeout(resize, 100); });
+    /* 视觉视口变化（工具栏收起、页面缩放）后重新量一次尺寸 */
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', function () { setTimeout(resize, 120); });
+    }
+    window.FLUID_RELAYOUT = function () { scheduleResize(); };
     if (screen.orientation && screen.orientation.addEventListener) {
       screen.orientation.addEventListener('change', function () { setTimeout(resize, 180); });
     }
