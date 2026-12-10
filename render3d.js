@@ -496,16 +496,19 @@ export class FluidRenderer {
     u.x += (Math.max(-0.15, Math.min(1.15, tx)) - u.x) * 0.05;
     u.y += (Math.max(-0.15, Math.min(1.15, ty)) - u.y) * 0.05;
 
-    /* 观察镜头：轻微放大 + 跟着液体重心慢速平移。
-     * 倍率只跟水深（fill）有关，不跟倾角联动 —— 否则一倾斜画面就"推镜"，
-     * 反而加重"颜色变化太快"的观感。 */
-    const f = this._fill || 1;
-    const zt = 1.15 + 0.20 * Math.min(1, Math.max(0, (f - 0.55) / 1.45));
+    /* 观察镜头：固定倍率，中心始终钉在屏幕正中。
+     *
+     * 以前倍率随水量变、画面中心跟着"液体重心"平移 —— 液面本身被放大了
+     * 1.15~1.35 倍，铺满的水面永远比屏幕大一圈，倾斜时多余的那一圈就会被
+     * 裁掉（看着像"水从边流出去又流回来"）；镜头还会跟着重心慢慢挪，
+     * 左右 / 上下倾起来像画布被人推来推去，左右不对称。
+     * 现在 1:1 显示：屏幕边缘就是水盆的墙，重心怎么跑都不推镜 ——
+     * 四个方向完全对称，倾斜时只看到水面在盆里变高变低。 */
     const pu = this.mat.uniforms.uZoom;
-    pu.value += (zt - pu.value) * 0.04;
+    pu.value += (1.0 - pu.value) * 0.04;
     const pv = this.mat.uniforms.uPivot.value;
-    pv.x += (Math.max(0.34, Math.min(0.66, cx)) - pv.x) * 0.035;
-    pv.y += (Math.max(0.34, Math.min(0.66, cy)) - pv.y) * 0.035;
+    pv.x += (0.5 - pv.x) * 0.04;
+    pv.y += (0.5 - pv.y) * 0.04;
   }
 
   setFill(f) { this._fill = f || 1; }
