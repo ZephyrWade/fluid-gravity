@@ -488,13 +488,19 @@ export class FluidRenderer {
   }
 
   /* 背景光团跟随液体重心：倾斜时液流向低处，背景光也往那边压过去，
-   * 整个画面就有方向感，而不是一张静止的黑幕。 */
+   * 整个画面就有方向感，而不是一张静止的黑幕。
+   *
+   * 这里用**连续跟踪**（指数趋近），不是"每帧挪 5% 再夹紧到 ±0.15" ——
+   * 夹紧版的中心大部分时间贴在边缘不动，等液体重心一碰边界，光团才
+   * 突然开始大幅追过去，看上去就像"镜头自动放大 / 画面在动"。
+   * 现在光团只在小范围内慢慢跟，没有突变。 */
   setFocus(cx, cy, gx, gy) {
     const u = this.bgMat.uniforms.uCenter.value;
-    const tx = 0.5 + (cx - 0.5) * 0.55 + gx * 0.10;
-    const ty = 0.5 - (cy - 0.5) * 0.55 - gy * 0.10;
-    u.x += (Math.max(-0.15, Math.min(1.15, tx)) - u.x) * 0.05;
-    u.y += (Math.max(-0.15, Math.min(1.15, ty)) - u.y) * 0.05;
+    const tx = Math.max(0.35, Math.min(0.65, 0.5 + (cx - 0.5) * 0.25 + gx * 0.05));
+    const ty = Math.max(0.35, Math.min(0.65, 0.5 - (cy - 0.5) * 0.25 - gy * 0.05));
+    const k = 1 - Math.exp(-1.6 * 0.016);
+    u.x += (tx - u.x) * k;
+    u.y += (ty - u.y) * k;
 
     /* 观察镜头：固定倍率，中心始终钉在屏幕正中。
      *
