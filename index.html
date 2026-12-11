@@ -8,6 +8,20 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!-- 回归自检：只有 URL 带 ?longtest 时才生效，平时零开销（见 longtest.js） -->
+<script>
+  if (location.search.indexOf('longtest') >= 0) {
+    window.__LONGTEST = { fill: 3, steps: [
+      { s: 0.5, ax: 0, ay: 0 },
+      { s: 3, ax: 8, ay: 0 },
+      { s: 3, ax: 0, ay: 8 },
+      { s: 5, ax: -4, ay: -7 },
+      { s: 3, ax: 9, ay: 0 }
+    ] };
+    document.write('<pre id="lt-out" style="position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:0"></pre>');
+  }
+</script>
+<script src="longtest.js"></script>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <style>

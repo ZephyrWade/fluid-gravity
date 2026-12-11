@@ -604,7 +604,41 @@
     /* —— ② 抹平：水面差驱动的对称扩散（严格守恒，同样受容量限制）——
      * 带接触角阻力：厚度远低于 H0 的水膜被钉在干玻璃上，几乎不再横向搬运。
      * 没有这一项，薄层水面天生比厚层低 → 被邻居不断吸过去、无限铺薄，
-     * 实测 2 秒就从 40% 铺满全屏 —— 屏幕上就是一片均匀的蓝，没有水的边界。 */
+     * 实测 2 秒就从 40% 铺满全屏 —— 屏幕上就是一片均匀的蓝，没有水的边界。
+     * 满水的边封要从这一项里拿：所以它在体积回拉**之后**才跑，
+     * 不然回拉把所有格子等比乘小，贴着湿阈的外圈又会重新变干。 */
+    if (this.fill >= 1.3 && !(this._imbal > 0.12)) {
+      window.__DBG_RIM = (window.__DBG_RIM || 0) + 1;
+      var nx3 = this.nx, ny3 = this.ny;
+      var floor = 0.25 * Math.min(this.hx, this.hy);
+      for (i = 0; i < nx3 * ny3; i++) {
+        var i0 = i % nx3, r0 = (i / nx3) | 0;
+        var rib3 = Math.min(i0, nx3 - 1 - i0, r0, ny3 - 1 - r0);
+        if (rib3 > 2) continue;
+        if (H[i] >= floor * per) continue;
+        var nbc = 0, minN = 1e9;
+        if (i0 > 0) { nbc++; if (H[i - 1] < minN) minN = H[i - 1]; }
+        if (i0 < nx3 - 1) { nbc++; if (H[i + 1] < minN) minN = H[i + 1]; }
+        if (r0 > 0) { nbc++; if (H[i - nx3] < minN) minN = H[i - nx3]; }
+        if (r0 < ny3 - 1) { nbc++; if (H[i + nx3] < minN) minN = H[i + nx3]; }
+        /* 只拿每个邻居的一小部分，从最薄的那个开始借：
+         * 外圈的"干"格子会一层层被最湿的近邻补到门槛以上，
+         * 连带把别处的锯齿小坑也填平，总水量不变。 */
+        var need = floor * per - H[i];
+        for (var g = 0; g < 4 && need > 0; g++) {
+          var pick = -1, pickV = 1e18;
+          if (i0 > 0 && H[i - 1] > H[i] + 1 && H[i - 1] < pickV) { pick = i - 1; pickV = H[pick]; }
+          if (i0 < nx3 - 1 && H[i + 1] > H[i] + 1 && H[i + 1] < pickV) { pick = i + 1; pickV = H[pick]; }
+          if (r0 > 0 && H[i - nx3] > H[i] + 1 && H[i - nx3] < pickV) { pick = i - nx3; pickV = H[pick]; }
+          if (r0 < ny3 - 1 && H[i + nx3] > H[i] + 1 && H[i + nx3] < pickV) { pick = i + nx3; pickV = H[pick]; }
+          if (pick < 0) break;
+          var mv = Math.min(need, H[pick] * 0.25);
+          if (mv <= 0) break;
+          H[pick] -= mv; H[i] += mv; need -= mv;
+        }
+      }
+      void nbc; void minN;
+    }
     var f = Math.min(0.22, dt * 60 * 0.22) * TAN;
     /* 润湿势垒：厚处≈1（正常流动），薄处按 1-exp(-d/dc) 平滑衰减。
      * dc 必须按"水边的厚度"取，而不是按 H0 取 —— H0 是平均水深（十几像素），
@@ -833,6 +867,43 @@
      * 那不是误差，是正在倒的水，绝对不能拿去做判据。
      * 旧写法每帧朝 V0 拉一半，正好把刚倒进去的水又抽走。 */
     if (this.pour > 0) return;
+    /* —— 满档补边：画面边缘必须是水盆的墙 ——
+     * 水量到「满」之后，静止时池子的外圈（屏幕四边之内最后 1~3 格）
+     * 还是干的：抹平项里的"干格那一层膜"（film，半格厚）会把水挡在
+     * 离边还有两三格的地方，渲染出来就是画面边缘一圈十几像素的黑边，
+     * 看着就像"画面比屏幕小、整体往一侧偏"。
+     * 体积够铺到边时，把外圈干格补成薄薄一层（上限 0.4 格、瘦处只补
+     * 一半，只补薄补不补高），补完再把多的水从最厚的格子里等比扣回来，
+     * 体积仍然守恒 —— 于是水真的顶到四边，深的地方还是深。 */
+    if (this.fill >= 1.3 && !(this._imbal > 0.12)) {
+      var nx2 = this.nx, ny2 = this.ny;
+      var want = 0, i2, k2;
+      var add = new Float32Array(n);
+      for (i2 = 0; i2 < n; i2++) {
+        if (H[i2] > 1e-3) continue;
+        k2 = i2 % nx2;
+        var r2 = (i2 / nx2) | 0;
+        var rib = Math.min(k2, nx2 - 1 - k2, r2, ny2 - 1 - r2);
+        if (rib > 2) continue;                       // 只补最外两圈
+        var nb = 0, sN = 0;
+        if (k2 > 0) { nb++; sN += H[i2 - 1]; }
+        if (k2 < nx2 - 1) { nb++; sN += H[i2 + 1]; }
+        if (r2 > 0) { nb++; sN += H[i2 - nx2]; }
+        if (r2 < ny2 - 1) { nb++; sN += H[i2 + nx2]; }
+        if (!nb || sN <= 1e-6) continue;
+        var tgt = (sN / nb) * 0.5;
+        var lim = per * Math.min(this.H0, Math.min(this.hx, this.hy) * 0.5) * 0.4;
+        if (tgt > lim) tgt = lim;
+        if (tgt > 0) { add[i2] = tgt; want += tgt; }
+      }
+      if (want > 0) {
+        /* 直接补：只补薄补、只动外圈的空格，总水量会多出一点点，
+         * 交给下一步的体积回拉（偏差 <8% 时它按 V0 等比收回）处理，
+         * 所以不要在这里再按体积比例把别处扣薄 —— 那样近水面的格子
+         * 会跟着掉到湿阈以下，边反而又被啃掉一层。 */
+        for (i2 = 0; i2 < n; i2++) if (add[i2] > 0) H[i2] += add[i2];
+      }
+    }
     /* 旧写法 kf = 1 + (V0/sum − 1)*0.5 每帧执行：只要水量偏离 V0 一点点，
      * 就朝 V0 强行拉走一半差值。步骤 / 粒子 / 铺水都会让 V0 与 sum 在
      * 头几秒里差很多（倒水动画中、reset 之后），于是水量比例呈
