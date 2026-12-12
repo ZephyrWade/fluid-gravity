@@ -255,12 +255,15 @@ export class FluidRenderer {
     this.ready = true;
   }
 
-  /* 视野补偿（手机视口校正用）：画布可能被 mobile-fix.js 放大成
-   * "屏幕 + 一圈多出来的边"，这里告诉渲染层屏幕（水盆）在画布里的
-   * 比例和位置，液面和背景都只画在那块里面。
+  /* 视野补偿（手机视口校正用）：画布方块可能和"看得见的那块屏幕"不一样大，
+   * 这里告诉渲染层屏幕（水盆）在画布里的比例和位置，液面和背景都只画在
+   * 那块里面。cap 一律是**屏幕坐标**（innerWidth × innerHeight 这套），
+   * 和画布自己的 CSS 尺寸无关 —— 画布被移动端浏览器在布局视口里挪了位置
+   * 也一样能对上。
    * cap = { w, h, left, top }（画布 CSS 尺寸 + 屏幕在画布里的左上角） */
-  setViewCap(cap, cssW, cssH) {
+  setViewCap(cap, cssW, cssH, screenW, screenH) {
     if (!this.ready) return;
+    const sw = screenW > 0 ? screenW : cssW, sh = screenH > 0 ? screenH : cssH;
     const light = (sx, sy, offx, offy, aspect) => {
       this.mat.uniforms.uViewScale.value.set(sx, sy);
       this.mat.uniforms.uViewOff.value.set(offx, offy);
@@ -272,16 +275,17 @@ export class FluidRenderer {
       }
     };
     if (!cap || !(cap.w > 0) || !(cap.h > 0)) {
-      light(1, 1, 0, 0, cssW / Math.max(1, cssH));
+      light(cssW / sw, cssH / sh, 0, 0, sw / Math.max(1, sh));
       this._cap = null;
       return;
     }
+    /* 画布（CSS 尺寸 cssW×cssH）里的这一块，对应整个屏幕 */
     const sx = cssW / cap.w, sy = cssH / cap.h;
-    const offx = Math.max(0, Math.min(1, (cap.left || 0) / cssW));
-    const offy = Math.max(0, Math.min(1, (cap.top || 0) / cssH));
+    const offx = Math.max(-1, Math.min(2, (cap.left || 0) / cssW));
+    const offy = Math.max(-1, Math.min(2, (cap.top || 0) / cssH));
     /* 光团/暗角按"屏幕"的比例算，不是按画布 —— 不然画布一放大，
      * 暗角就跑到画面外面去了，屏幕边上会发亮/发黑 */
-    light(sx, sy, offx, offy, cap.w / Math.max(1, cap.h));
+    light(sx, sy, offx, offy, sw / Math.max(1, sh));
     this._cap = { sx };
   }
 

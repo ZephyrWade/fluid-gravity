@@ -81,8 +81,10 @@
     /* 挂出来给 app.js：它按这个把水和相机一起"缩小 + 平移"到那块视野里。
      * 水盆坐标仍是 innerWidth × innerHeight（物理网格不重建），
      * 只是屏幕上用的是一块更大的画布。 */
-    window.__MVF_STATE = { w: cw, h: ch, left: left, top: top, cvw: want.w, cvh: want.h };
-    if (window.FLUID_VIEWPORT_SYNC) window.FLUID_VIEWPORT_SYNC(cw, ch, left, top, want);
+    /* 这里传的是**屏幕在画布坐标里**的位置和尺寸：
+     * 画布宽 cw 对应屏幕宽 want.w，左上角 (left, top) 是屏幕在画布中的位置。 */
+    window.__MVF_STATE = { w: want.w, h: want.h, left: left, top: top, cvw: cw, cvh: ch };
+    if (window.FLUID_VIEWPORT_SYNC) window.FLUID_VIEWPORT_SYNC(want.w, want.h, left, top, want);
     if (n < 4) setTimeout(function () { apply(n + 1); }, 30);
   }
 

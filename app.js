@@ -409,16 +409,18 @@
    * ---------------------------------------------------------- */
   var tap = { t: 0, x: 0, y: 0, n: 0 };
   /* 画布 CSS 像素 → 水盆坐标的换算。
-   * 画布可能被 mobile-fix.js 调大/挪过（视图比屏幕多出一块），
-   * 这时水盆只占画布中间那块：先按画布实际宽高归一，再映射到水盆。 */
+   * 画布方块的大小由浏览器决定（由 mobile-fix 记录在 S.viewCap 里），
+   * 所以这里一律按"画布实际的 CSS 宽高"归一，再把水盆映射上去：
+   *   x = 画布内 px / 画布宽 × 屏幕宽 / 屏幕宽 × 水盆宽
+   * 只有手机浏览器把画布放大/缩小过（cap.w ≠ 屏幕宽）时才需要多除一次。 */
   var viewMap = { sx: 1, sy: 1, ox: 0, oy: 0 };
   function updateViewMap() {
     var cap = S.viewCap;
     var rectW = canvas.clientWidth || S.W, rectH = canvas.clientHeight || S.H;
     if (!cap) { viewMap.sx = S.W / rectW; viewMap.sy = S.H / rectH; viewMap.ox = 0; viewMap.oy = 0; return; }
-    /* 画布 CSS 坐标 cssPx 对应视野坐标 (cssPx * capW/rectW)，视野再按 (-left,-top) 平移 */
-    var fx = cap.w / rectW, fy = cap.h / rectH;
-    viewMap.sx = fx; viewMap.sy = fy;
+    /* 画布 CSS 坐标 → 屏幕坐标：乘 (屏幕宽 / 画布里这块的宽) */
+    viewMap.sx = S.W / Math.max(1, cap.w);
+    viewMap.sy = S.H / Math.max(1, cap.h);
     viewMap.ox = cap.left || 0; viewMap.oy = cap.top || 0;
   }
   /* 触摸/点击 → 水盆坐标。
@@ -438,11 +440,10 @@
       px = (e ? e.clientX : 0) - r.left;
       py = (e ? e.clientY : 0) - r.top;
     }
-    /* 先还原成视野坐标（画布方块 = 视野方块），再扣掉水盆偏移 */
-    var fx = px * viewMap.sx, fy = py * viewMap.sy;
+    /* 画布内的像素 → 屏幕（水盆）坐标；被手机浏览器缩放/挪动过时一并扣掉 */
     return {
-      x: (fx - viewMap.ox) / Math.max(1, (S.viewCap ? S.viewCap.w : w)) * w,
-      y: (fy - viewMap.oy) / Math.max(1, (S.viewCap ? S.viewCap.h : h)) * h
+      x: (px - viewMap.ox) * viewMap.sx,
+      y: (py - viewMap.oy) * viewMap.sy
     };
   }
 
@@ -653,8 +654,11 @@
       window.visualViewport.addEventListener('resize', function () { setTimeout(resize, 120); });
     }
     window.FLUID_RELAYOUT = function () { scheduleResize(); };
-    /* mobile-fix.js 每 0.5 秒量一次，只有对不上才调这里（画布被放大/挪动）。
-     * 这时视野跟着变：水盆坐标不变，屏幕位置换成"画布里的那块"。
+    /* mobile-fix.js 每 0.5 秒量一次，只有对不上才调这里。
+     *   cw/ch/left/top = 这块屏幕**在画布坐标里**的宽高和左上角；
+     *   vp = 屏幕（视口）的宽高，也就是水盆坐标。
+     * 渲染层需要的是"画布里的哪些像素对应整个屏幕"：
+     *   像素块宽 = cw / 屏幕宽 × 画布 CSS 宽，其余同理。
      * 不做重建物理网格 —— 那会把水洗掉，也会让画面跳一下。 */
     window.FLUID_VIEWPORT_SYNC = function (cw, ch, left, top, vp) {
       if (!(cw > 0) || !(ch > 0)) return;
@@ -667,11 +671,15 @@
       S.dpr = Math.min(S.dprCap, Math.max(1, window.devicePixelRatio || 1));
       /* 正在按着的手指：按新的视野换算一次，免得手指下的水包被甩开 */
       try { refreshPointers(); } catch (e) { }
-      if (rendererKind === 'webgl' && R) {
-        if (R.setViewCap) R.setViewCap(S.viewCap, cw, ch);
+      if (rendererKind === 'webgl' && R && R.setViewCap) {
+        var cvW = canvas.clientWidth || S.W, cvH = canvas.clientHeight || S.H;
+        var scrW = (vp && vp.w) || S.W, scrH = (vp && vp.h) || S.H;
+        R.setViewCap({
+          w: cvW * cw / scrW, h: cvH * ch / scrH,
+          left: cvW * (left || 0) / scrW, top: cvH * (top || 0) / scrH
+        }, cvW, cvH, scrW, scrH);
       } else if (rendererKind === '2d') {
-        canvas.style.width = cw + 'px'; canvas.style.height = ch + 'px';
-        setup2D(cw, ch);
+        setup2D(canvas.clientWidth || S.W, canvas.clientHeight || S.H);
       }
     };
     if (screen.orientation && screen.orientation.addEventListener) {
