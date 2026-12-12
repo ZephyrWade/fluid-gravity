@@ -90,7 +90,9 @@
    * ---------------------------------------------------------- */
   function resize() {
     /* 水盆多大 = 布局视口（innerWidth/innerHeight）。画布按这个尺寸铺满，
-     * 触摸/点击也按画布的实际矩形换算（见 toWorld），两边用同一套尺寸。 */
+     * 触摸/点击也按画布的实际矩形换算（见 toWorld），两边用同一套尺寸。
+     * 手机上的视口怪相（工具栏、缩放、fixed 偏移）由 mobile-fix.js 处理：
+     * 它把画布实际铺满"看得见的那块屏幕"，并按实际尺寸调这里。 */
     var vw = Math.max(200, Math.round(window.innerWidth || 200));
     var vh = Math.max(200, Math.round(window.innerHeight || 200));
     S.vw = vw; S.vh = vh;
@@ -98,6 +100,15 @@
     S.W = vw; S.H = vh;
     S.portrait = vh > vw * 1.05;
     document.body.classList.toggle('portrait', S.portrait);
+    /* 视口校正给的补偿：物理解释为"水盆开得比屏幕大一点、并偏了
+     * (dx, dy)" —— 水和风一起被放大/平移。只有超出 4px 才算，
+     * 免得电脑上因为取整来回抖。 */
+    var mv = window.__MVF_STATE;
+    S.viewCap = (mv && (Math.abs(mv.w / vw - 1) > 0.004 || Math.abs(mv.h / vh - 1) > 0.004 ||
+      Math.abs(mv.left || 0) > 4 || Math.abs(mv.top || 0) > 4))
+      ? { w: mv.w, h: mv.h, left: mv.left || 0, top: mv.top || 0 } : null;
+    if (S.viewCap && R && R.setViewCap) R.setViewCap(S.viewCap, vw, vh);
+    else if (R && R.setViewCap) R.setViewCap(null, vw, vh);
 
     if (!S.sim) {
       /* 液面用细网格：cell 只影响物理，纹理按列优先取 nx+2 × ny */
@@ -397,6 +408,19 @@
    *  交互
    * ---------------------------------------------------------- */
   var tap = { t: 0, x: 0, y: 0, n: 0 };
+  /* 画布 CSS 像素 → 水盆坐标的换算。
+   * 画布可能被 mobile-fix.js 调大/挪过（视图比屏幕多出一块），
+   * 这时水盆只占画布中间那块：先按画布实际宽高归一，再映射到水盆。 */
+  var viewMap = { sx: 1, sy: 1, ox: 0, oy: 0 };
+  function updateViewMap() {
+    var cap = S.viewCap;
+    var rectW = canvas.clientWidth || S.W, rectH = canvas.clientHeight || S.H;
+    if (!cap) { viewMap.sx = S.W / rectW; viewMap.sy = S.H / rectH; viewMap.ox = 0; viewMap.oy = 0; return; }
+    /* 画布 CSS 坐标 cssPx 对应视野坐标 (cssPx * capW/rectW)，视野再按 (-left,-top) 平移 */
+    var fx = cap.w / rectW, fy = cap.h / rectH;
+    viewMap.sx = fx; viewMap.sy = fy;
+    viewMap.ox = cap.left || 0; viewMap.oy = cap.top || 0;
+  }
   /* 触摸/点击 → 水盆坐标。
    * 用 pointer 事件自带的 offsetX/offsetY：它**相对事件目标元素的内容框**，
    * 浏览器已经替我们扣掉了工具栏、滚动、定位偏移；clientX 则是相对整个
@@ -404,18 +428,21 @@
    * 只有在拿不到 offset 的浏览器里才退回 clientX - 画布矩形。 */
   function toWorld(e) {
     var w = S.W, h = S.H;
+    updateViewMap();
+    var px, py, el = e && e.currentTarget || canvas;
     var ox = e && e.offsetX, oy = e && e.offsetY;
     if (typeof ox === 'number' && typeof oy === 'number' && isFinite(ox) && isFinite(oy)) {
-      var el = e.currentTarget || canvas;
-      var cw = (el && el.clientWidth) || w;
-      var ch = (el && el.clientHeight) || h;
-      return { x: ox / cw * w, y: oy / ch * h };
+      px = ox; py = oy;
+    } else {
+      var r = canvas.getBoundingClientRect();
+      px = (e ? e.clientX : 0) - r.left;
+      py = (e ? e.clientY : 0) - r.top;
     }
-    var r = canvas.getBoundingClientRect();
-    var cx = e ? e.clientX : 0, cy = e ? e.clientY : 0;
+    /* 先还原成视野坐标（画布方块 = 视野方块），再扣掉水盆偏移 */
+    var fx = px * viewMap.sx, fy = py * viewMap.sy;
     return {
-      x: (cx - r.left) / Math.max(1, r.width) * w,
-      y: (cy - r.top) / Math.max(1, r.height) * h
+      x: (fx - viewMap.ox) / Math.max(1, (S.viewCap ? S.viewCap.w : w)) * w,
+      y: (fy - viewMap.oy) / Math.max(1, (S.viewCap ? S.viewCap.h : h)) * h
     };
   }
 
@@ -593,14 +620,32 @@
       window.visualViewport.addEventListener('resize', function () { setTimeout(resize, 120); });
     }
     window.FLUID_RELAYOUT = function () { scheduleResize(); };
+    /* mobile-fix.js 每 0.5 秒量一次，只有对不上才调这里（画布被放大/挪动）。
+     * 这时视野跟着变：水盆坐标不变，屏幕位置换成"画布里的那块"。
+     * 不做重建物理网格 —— 那会把水洗掉，也会让画面跳一下。 */
+    window.FLUID_VIEWPORT_SYNC = function (cw, ch, left, top, vp) {
+      if (!(cw > 0) || !(ch > 0)) return;
+      var changed = !S.viewCap || Math.abs(S.viewCap.w - cw) > 1 ||
+        Math.abs(S.viewCap.h - ch) > 1 ||
+        Math.abs((S.viewCap.left || 0) - left) > 1 ||
+        Math.abs((S.viewCap.top || 0) - top) > 1;
+      if (!changed) return;
+      S.viewCap = { w: cw, h: ch, left: left || 0, top: top || 0 };
+      S.dpr = Math.min(S.dprCap, Math.max(1, window.devicePixelRatio || 1));
+      if (rendererKind === 'webgl' && R) {
+        if (R.setViewCap) R.setViewCap(S.viewCap, cw, ch);
+      } else if (rendererKind === '2d') {
+        canvas.style.width = cw + 'px'; canvas.style.height = ch + 'px';
+        setup2D(cw, ch);
+      }
+    };
     if (screen.orientation && screen.orientation.addEventListener) {
       screen.orientation.addEventListener('change', function () { setTimeout(resize, 180); });
     }
     window.addEventListener('orientationchange', function () { setTimeout(resize, 250); });
     document.addEventListener('visibilitychange', function () { if (!document.hidden) S.last = 0; });
 
-    var touch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
-    if (!touch) {
+    var touch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;    if (!touch) {
       S.auto = true;
       showHint('桌面上可点「自动」演示；空格切换，1-4 换材质');
     } else {

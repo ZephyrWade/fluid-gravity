@@ -8,6 +8,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!-- 手机视口修正：画布铺到"看得见的那块屏幕"上，工具栏收放/缩放/偏移都跟回去 -->
+<script src="mobile-fix.js"></script>
 <!-- 回归自检：只有 URL 带 ?longtest 时才生效，平时零开销（见 longtest.js） -->
 <script>
   if (location.search.indexOf('longtest') >= 0) {

@@ -18,6 +18,8 @@ uniform float uZoom;
 uniform vec2  uPivot;
 uniform float uContour;
 uniform float uAspect;
+uniform vec2  uViewScale;      // 视野占画布的比例（= 视觉视口 / 画布），1 = 铺满
+uniform vec2  uViewOff;        // 视野在画布里的位置（0~1，左上角）
 
 in vec2 vUv;
 out vec4 fragColor;
@@ -187,9 +189,13 @@ uniform float uT_snap;
 uniform float uT_lit;
 uniform float uT_alpha;
 void main() {
-  vec2 uv = look(vUv);
+  /* 视野映射：画布可能是"屏幕 + 一圈多出来的边"（mobile-fix.js 为抵消
+   * 浏览器缩放/偏移而放大画布）。uViewScale/uViewOff 把可见的那块
+   * 精确对应到水盆的 [0,1]×[0,1]，多出来的部分落在外面不显示。 */
+  vec2 uvView = (vUv - uViewOff) / max(uViewScale, vec2(1e-4));
+  vec2 uv = look(uvView);
   float zoom = max(uZoom, 1.0);
-  vec2 px = vUv * vec2(uAspect, 1.0) * 900.0;
+  vec2 px = uvView * vec2(uAspect, 1.0) * 900.0;
 
   float dpx = depthSmooth(uv) * uDepthScale;        // 这一处多少像素厚（已细分+自适应抹平）
   if (dpx < 0.3) discard;

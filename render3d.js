@@ -73,12 +73,15 @@ uniform vec3  uGlowB;       // 次渐变色
 uniform vec3  uBase;        // 底色（不是纯黑）
 uniform float uTime;
 uniform float uAspect;
+uniform vec2  uViewScale;   // 屏幕（水盆）占画布的比例
+uniform vec2  uViewOff;     // 屏幕在画布里的位置（0~1）
 varying vec2 vUv;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main() {
-  vec2 p = vUv;
-  p.x *= uAspect;
+  /* 画布可能比屏幕大（见 mobile-fix.js）：先把画布坐标换成屏幕坐标 */
+  vec2 p = (vUv - uViewOff) / max(uViewScale, vec2(1e-4));
   vec2 c = uCenter;
+  p.x *= uAspect;
   c.x *= uAspect;
 
   float r = length((p - c) * vec2(1.0, 1.15));
@@ -92,12 +95,12 @@ void main() {
   col += uGlowB * glow2 * 0.30;
 
   /* 暗角 */
-  vec2 q = (vUv - 0.5) * 2.0;
+  vec2 q = (p - 0.5) * 2.0;
   float vig = smoothstep(1.55, 0.28, length(q * vec2(1.0, 1.18)));
   col *= 0.30 + 0.70 * vig;
 
   /* 极轻的抖动，避免大面积渐变在 8 位屏上出现色带 */
-  col += (hash(vUv * 1024.0 + uTime) - 0.5) * 0.006;
+  col += (hash(p * 1024.0 + uTime) - 0.5) * 0.006;
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -148,7 +151,9 @@ export class FluidRenderer {
         uGlowB: { value: new THREE.Color(0x0a1730) },
         uBase: { value: new THREE.Color(0x050a16) },
         uTime: { value: 0 },
-        uAspect: { value: 1 }
+        uAspect: { value: 1 },
+        uViewScale: { value: new THREE.Vector2(1, 1) },
+        uViewOff: { value: new THREE.Vector2(0, 0) }
       },
       vertexShader: BG_VERT,
       fragmentShader: BG_FRAG,
@@ -184,7 +189,9 @@ export class FluidRenderer {
         uContour: { value: 0 },
         uBed: { value: new THREE.Color(0x0d2a5c) },
         uAspect: { value: 1 },
-        uPivot: { value: new THREE.Vector2(0.5, 0.5) }
+        uPivot: { value: new THREE.Vector2(0.5, 0.5) },
+        uViewScale: { value: new THREE.Vector2(1, 1) },
+        uViewOff: { value: new THREE.Vector2(0, 0) }
       },
       vertexShader: VERT300,
       fragmentShader: FRAG300,
@@ -246,6 +253,36 @@ export class FluidRenderer {
     this.scene.add(this.splashes);
 
     this.ready = true;
+  }
+
+  /* 视野补偿（手机视口校正用）：画布可能被 mobile-fix.js 放大成
+   * "屏幕 + 一圈多出来的边"，这里告诉渲染层屏幕（水盆）在画布里的
+   * 比例和位置，液面和背景都只画在那块里面。
+   * cap = { w, h, left, top }（画布 CSS 尺寸 + 屏幕在画布里的左上角） */
+  setViewCap(cap, cssW, cssH) {
+    if (!this.ready) return;
+    const light = (sx, sy, offx, offy, aspect) => {
+      this.mat.uniforms.uViewScale.value.set(sx, sy);
+      this.mat.uniforms.uViewOff.value.set(offx, offy);
+      const bg = this.bgMat.uniforms;
+      if (bg.uViewScale) {
+        bg.uViewScale.value.set(sx, sy);
+        bg.uViewOff.value.set(offx, offy);
+        bg.uAspect.value = aspect;
+      }
+    };
+    if (!cap || !(cap.w > 0) || !(cap.h > 0)) {
+      light(1, 1, 0, 0, cssW / Math.max(1, cssH));
+      this._cap = null;
+      return;
+    }
+    const sx = cssW / cap.w, sy = cssH / cap.h;
+    const offx = Math.max(0, Math.min(1, (cap.left || 0) / cssW));
+    const offy = Math.max(0, Math.min(1, (cap.top || 0) / cssH));
+    /* 光团/暗角按"屏幕"的比例算，不是按画布 —— 不然画布一放大，
+     * 暗角就跑到画面外面去了，屏幕边上会发亮/发黑 */
+    light(sx, sy, offx, offy, cap.w / Math.max(1, cap.h));
+    this._cap = { sx };
   }
 
   setSize(cssW, cssH, gridNx, gridNy, dpr) {
@@ -416,6 +453,11 @@ export class FluidRenderer {
   setSplash(list, cssW, cssH) {
     if (!this.ready || !this._spGeo) return;
     const cap = this.splashCap;
+    /* 粒子大小是**画布像素**：画布被放大过（手机视口补偿）时，
+     * 要乘回来才和屏幕上看到的一样大 */
+    const dprScale = this.canvas && this.canvas.clientWidth
+      ? (this.canvas.width / Math.max(1, (this.cssW || this.canvas.clientWidth)))
+      : 1;
     let n = 0;
     if (list) {
       const sx = 2 / Math.max(1, cssW), sy = 2 / Math.max(1, cssH);
@@ -427,7 +469,7 @@ export class FluidRenderer {
         this._spPos[o3] = p.x * sx - 1;
         this._spPos[o3 + 1] = 1 - p.y * sy;
         this._spPos[o3 + 2] = 0;
-        this._spSize[n] = Math.max(2, p.r * 3.2 * (0.45 + 0.8 * l));
+        this._spSize[n] = Math.max(2, p.r * 3.2 * (0.45 + 0.8 * l)) * dprScale;
         this._spBright[n] = Math.min(1, 0.35 + 0.75 * l);
         n++;
       }

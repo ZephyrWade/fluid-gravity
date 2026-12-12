@@ -1,0 +1,86 @@
+// ==MobileViewportFix==
+/* =============================================================
+ *  手机视口修正（治"手机上画布放大一点、往左下偏；电脑上没事"）
+ *
+ *  【为什么会这样】画布是 position:fixed + left/top:0 铺满**布局视口**
+ *  （innerWidth/innerHeight）。电脑没有动态工具栏、不会 pinch 缩放，
+ *  所以正好铺满。手机不一样：
+ *    · 地址栏/工具栏收起、展开时，布局视口本身会跳，固定元素在动画期间
+ *      的位置和最终位置对不上（看起来就是"先居中、后来放大偏左下"）；
+ *    · 有的内核（WebView、部分 Android 浏览器工具栏）会给固定元素
+ *      加一点内边距或偏移，fixed 元素就不再贴着屏幕边；
+ *    · visualViewport.scale ≠ 1 时（pinch、字号自动放大），fixed 元素
+ *      按布局视口铺开，视觉上就被放大、并偏向一边。
+ *
+ *  【做法】不猜浏览器怎么算，直接**量**：
+ *    每 0.5 秒（外加所有 resize / 视觉视口事件）读一次画布实际的
+ *    rect，和 visualViewport（真正看得见的那块屏幕）比。对不上就按
+ *    "差多少补多少"反设宽高和 left/top，两轮就收敛，而且和浏览器
+ *    到底加了哪种偏移无关。工具栏一收一放，画面立刻跟回屏幕。
+ * ============================================================= */
+(function () {
+  if (window.__MVF_ON__) return;
+  window.__MVF_ON__ = true;
+  document.documentElement.setAttribute('data-mvf', '1');
+
+  function vvBox() {
+    var vv = window.visualViewport;
+    if (!vv) return { l: 0, t: 0, w: window.innerWidth, h: window.innerHeight };
+    return { l: vv.offsetLeft || 0, t: vv.offsetTop || 0, w: vv.width, h: vv.height };
+  }
+
+  var lastFix = { w: 1, h: 1 };
+  var lastCW = 0, lastCH = 0;
+  /* 浏览器给固定元素加的那点偏移（有的内核会有）：量一次，之后一直抵消它 */
+  var offX = 0, offY = 0;
+  window.__MVF_RESET = function () { lastFix = { w: 1, h: 1 }; lastCW = 0; lastCH = 0; offX = 0; offY = 0; };
+  function apply(n) {
+    n = n || 0;
+    var cv = document.getElementById('c');
+    if (!cv) return;
+    var want = vvBox();
+    /* 键盘弹出时视觉视口会缩成一小条：这时候别跟着缩，否则画面会突变 */
+    if (want.h < window.innerHeight * 0.55) return;
+    var r = cv.getBoundingClientRect();
+    if (Math.abs(r.width - want.w) < 1.5 && Math.abs(r.height - want.h) < 1.5 &&
+        Math.abs(r.left - want.l) < 1.5 && Math.abs(r.top - want.t) < 1.5) return;
+    /* 浏览器实际把"设进去的尺寸"渲染成了多少。差 0.4% 以内就是取整/
+     * 亚像素，不动它 —— 否则校正会自己滚过头，画面越修越小。 */
+    var tw = lastCW > 0 ? want.w / lastCW : 1;
+    var th = lastCH > 0 ? want.h / lastCH : 1;
+    lastFix.w = Math.abs(tw - 1) > 0.004 ? lastFix.w * tw : 1;
+    lastFix.h = Math.abs(th - 1) > 0.004 ? lastFix.h * th : 1;
+    lastFix.w = Math.max(0.5, Math.min(3, lastFix.w));
+    lastFix.h = Math.max(0.5, Math.min(3, lastFix.h));
+    var cw = want.w * lastFix.w;
+    var ch = want.h * lastFix.h;
+    lastCW = cw; lastCH = ch;
+    /* 位置：保持"当前渲染位置 - 期望位置"这个**固定量**去抵消。
+     * 直接每帧都往反方向挪，浏览器再把它挪回去，就会来回抖。 */
+    var dr = r.left - want.l, dt = r.top - want.t;
+    if (Math.abs(dr - offX) > 1) offX = dr;
+    if (Math.abs(dt - offY) > 1) offY = dt;
+    var left = want.l - offX;
+    var top = want.t - offY;
+    cv.style.width = cw.toFixed(2) + 'px';
+    cv.style.height = ch.toFixed(2) + 'px';
+    cv.style.left = left.toFixed(2) + 'px';
+    cv.style.top = top.toFixed(2) + 'px';
+    /* 挂出来给 app.js：它按这个把水和相机一起"缩小 + 平移"到那块视野里。
+     * 水盆坐标仍是 innerWidth × innerHeight（物理网格不重建），
+     * 只是屏幕上用的是一块更大的画布。 */
+    window.__MVF_STATE = { w: cw, h: ch, left: left, top: top, cvw: want.w, cvh: want.h };
+    if (window.FLUID_VIEWPORT_SYNC) window.FLUID_VIEWPORT_SYNC(cw, ch, left, top, want);
+    if (n < 4) setTimeout(function () { apply(n + 1); }, 30);
+  }
+
+  window.__MVF_APPLY = apply;
+  window.addEventListener('resize', apply);
+  window.addEventListener('orientationchange', function () { setTimeout(apply, 60); });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', apply);
+    window.visualViewport.addEventListener('scroll', apply);
+  }
+  function poll() { apply(); setTimeout(poll, 500); }
+  setTimeout(poll, 300);
+})();
