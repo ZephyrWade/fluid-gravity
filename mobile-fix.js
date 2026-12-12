@@ -23,10 +23,22 @@
   window.__MVF_ON__ = true;
   document.documentElement.setAttribute('data-mvf', '1');
 
+  var vvBoxCache = null;
   function vvBox() {
     var vv = window.visualViewport;
     if (!vv) return { l: 0, t: 0, w: window.innerWidth, h: window.innerHeight };
-    return { l: vv.offsetLeft || 0, t: vv.offsetTop || 0, w: vv.width, h: vv.height };
+    var box = { l: vv.offsetLeft || 0, t: vv.offsetTop || 0, w: vv.width, h: vv.height };
+    /* 这块"看得见的屏幕"必须落在布局视口里。上有站内标签栏、地址栏等"浏览器
+     * 自己画的条"时，布局视口会把它们的高度也算了进去 —— 安卓浏览器很常见：
+     * 布局视口 393x871，真正露出来的只有下面 684。这时候：
+     *   · 高度按布局视口建的 → 水盆比露出来的屏幕高，底部会被浏览器栏挡住；
+     *   · 余下的那一块又在顶上，画面整体就被顶成"偏到右上、下半截看不见"。
+     * 所以这里只认落在布局视口内的那块，并把画布精确摆到它的位置上。 */
+    var iw = window.innerWidth, ih = window.innerHeight;
+    if (box.t + box.h > ih + 1) box.h = Math.max(50, ih - box.t);
+    if (box.t < 0) box.t = 0;
+    if (box.l + box.w > iw + 1) box.w = Math.max(50, iw - box.l);
+    return box;
   }
 
   var lastFix = { w: 1, h: 1 };
