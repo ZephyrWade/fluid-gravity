@@ -74,6 +74,8 @@
         }
         R.setSize(S.W, S.H, tx, ty, S.dpr);
         applyPalette();
+        /* 渲染器晚到：补偿得在这一刻补上，否则第一帧就是没补偿的 1:1 */
+        applyViewCap();
       } catch (e) { }
     }
     hideHint();
@@ -88,6 +90,43 @@
   /* ------------------------------------------------------------
    *  尺寸
    * ---------------------------------------------------------- */
+  /* 把"看得见的那块屏幕"换算成渲染层能用的数：
+   *   S.viewCap = { w, h, left, top }，单位都是**屏幕坐标**里的画布像素：
+   *   w/h = 画布方块在这个坐标系里的宽高；left/top = 水盆原点(0,0) 落在画布里的偏移。
+   * 没被浏览器缩放/挪动时（差不到 4px）就当没有补偿，直接在画布上画。
+   * 只要算出来的值变了就告诉渲染层 —— 不靠"有没有变大"判断，否则
+   * resize() 先跑、校正后到时，视图会被算成 1:1 而把水放大。
+   * 液面、背景、点击三处都用这一份数。 */
+  function applyViewCap() {
+    var vw = S.W, vh = S.H;
+    var mv = window.__MVF_STATE;
+    var cap = null;
+    if (mv && mv.w > 0 && mv.h > 0 &&
+        (Math.abs(mv.w / vw - 1) > 0.004 || Math.abs(mv.h / vh - 1) > 0.004 ||
+         Math.abs(mv.left || 0) > 4 || Math.abs(mv.top || 0) > 4)) {
+      cap = { w: mv.w, h: mv.h, left: mv.left || 0, top: mv.top || 0 };
+    }
+    var prev = S.viewCap;
+    var same = (prev == null && cap == null) ||
+      (prev && cap && Math.abs(prev.w - cap.w) < 0.5 && Math.abs(prev.h - cap.h) < 0.5 &&
+       Math.abs(prev.left - cap.left) < 0.5 && Math.abs(prev.top - cap.top) < 0.5);
+    if (same) return false;
+    S.viewCap = cap;
+    if (rendererKind === 'webgl' && R && R.setViewCap) {
+      var cvW = canvas.clientWidth || vw, cvH = canvas.clientHeight || vh;
+      if (cap) {
+        /* 画布里的这块（屏幕坐标 w×h）对应画布的 CSS 尺寸 cvW×cvH */
+        R.setViewCap({
+          w: cvW * cap.w / vw, h: cvH * cap.h / vh,
+          left: cvW * cap.left / vw, top: cvH * cap.top / vh
+        }, cvW, cvH, vw, vh);
+      } else {
+        R.setViewCap(null, cvW, cvH, vw, vh);
+      }
+    }
+    try { refreshPointers(); } catch (e) { }
+    return true;
+  }
   function resize() {
     /* 水盆多大 = 布局视口（innerWidth/innerHeight）。画布按这个尺寸铺满，
      * 触摸/点击也按画布的实际矩形换算（见 toWorld），两边用同一套尺寸。
@@ -100,15 +139,7 @@
     S.W = vw; S.H = vh;
     S.portrait = vh > vw * 1.05;
     document.body.classList.toggle('portrait', S.portrait);
-    /* 视口校正给的补偿：物理解释为"水盆开得比屏幕大一点、并偏了
-     * (dx, dy)" —— 水和风一起被放大/平移。只有超出 4px 才算，
-     * 免得电脑上因为取整来回抖。 */
-    var mv = window.__MVF_STATE;
-    S.viewCap = (mv && (Math.abs(mv.w / vw - 1) > 0.004 || Math.abs(mv.h / vh - 1) > 0.004 ||
-      Math.abs(mv.left || 0) > 4 || Math.abs(mv.top || 0) > 4))
-      ? { w: mv.w, h: mv.h, left: mv.left || 0, top: mv.top || 0 } : null;
-    if (S.viewCap && R && R.setViewCap) R.setViewCap(S.viewCap, vw, vh);
-    else if (R && R.setViewCap) R.setViewCap(null, vw, vh);
+    applyViewCap();
 
     if (!S.sim) {
       /* 液面用细网格：cell 只影响物理，纹理按列优先取 nx+2 × ny */
@@ -662,25 +693,10 @@
      * 不做重建物理网格 —— 那会把水洗掉，也会让画面跳一下。 */
     window.FLUID_VIEWPORT_SYNC = function (cw, ch, left, top, vp) {
       if (!(cw > 0) || !(ch > 0)) return;
-      var changed = !S.viewCap || Math.abs(S.viewCap.w - cw) > 1 ||
-        Math.abs(S.viewCap.h - ch) > 1 ||
-        Math.abs((S.viewCap.left || 0) - left) > 1 ||
-        Math.abs((S.viewCap.top || 0) - top) > 1;
-      if (!changed) return;
-      S.viewCap = { w: cw, h: ch, left: left || 0, top: top || 0 };
+      var scrW = (vp && vp.w) || S.W, scrH = (vp && vp.h) || S.H;
+      window.__MVF_STATE = { w: cw, h: ch, left: left || 0, top: top || 0, scrW: scrW, scrH: scrH };
       S.dpr = Math.min(S.dprCap, Math.max(1, window.devicePixelRatio || 1));
-      /* 正在按着的手指：按新的视野换算一次，免得手指下的水包被甩开 */
-      try { refreshPointers(); } catch (e) { }
-      if (rendererKind === 'webgl' && R && R.setViewCap) {
-        var cvW = canvas.clientWidth || S.W, cvH = canvas.clientHeight || S.H;
-        var scrW = (vp && vp.w) || S.W, scrH = (vp && vp.h) || S.H;
-        R.setViewCap({
-          w: cvW * cw / scrW, h: cvH * ch / scrH,
-          left: cvW * (left || 0) / scrW, top: cvH * (top || 0) / scrH
-        }, cvW, cvH, scrW, scrH);
-      } else if (rendererKind === '2d') {
-        setup2D(canvas.clientWidth || S.W, canvas.clientHeight || S.H);
-      }
+      applyViewCap();
     };
     if (screen.orientation && screen.orientation.addEventListener) {
       screen.orientation.addEventListener('change', function () { setTimeout(resize, 180); });
