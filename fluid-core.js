@@ -352,12 +352,28 @@
      * 纵向主导，这个衰减几乎不动，正常会淌。
      * 都是横向倾角本身的函数，竖着举、倾斜角度不变时是常数，
      * 不会来回晃，也不会出现"相机跟着液体走"。 */
-    var hdrMax = Math.min(this.W, this.Hh) * (this._dropScale || 0.30);
-    var hdrWant = Math.abs(gy) / G * Math.max(this.W, this.Hh) * (this._dropScale || 0.30);
-    var latx = Math.abs(gx) / G * Math.min(this.W, this.Hh) * (this._dropScale || 0.30);
+    /* 长条的盆里，水最多只能堆到盆宽那么高的静水头 —— 再陡也就是一汪 */
+    var hdrMax = Math.min(this.W, this.Hh) * 0.30;
+    var hdrWant = Math.abs(gy) / G * (this._dropScale || 0.30) * Math.max(this.W, this.Hh);
+    var latx = Math.abs(gx) / G * Math.min(this.W, this.Hh) * 0.30;
     var latKeep = 1;
     if (latx > 1e-6) latKeep = clamp(hdrMax / hdrWant, 0, 1);
     gy *= latKeep;
+
+    /* —— 倾斜上限 ——
+     * 真到了手机上，多数人只是把手机竖着拿在手里、稍微侧一点，屏幕平面里
+     * 的重力只有 2~4；可只要把手腕再翻一下（很自然的一个动作），屏幕里的
+     * 重力就能到 8~9，相当于整个斜坡翻过来，水被顶到角落里去。
+     * 这一版把"能感受到的最大斜率"按屏幕比例限住（约 22°），超过的部分
+     * 不再继续加力：倾斜依然是连续、跟手的，但不会变成一整片水挤在边上。
+     * 下坡（翻过这一侧、水朝屏幕下方坠）时同样限住，
+     * 这样"举起手机"也只是水流得更顺，不会哗地全灌到底部。 */
+    var latMag = Math.sqrt(gx * gx + gy * gy);
+    var latMaxG = G * (this._tiltMaxTan != null ? this._tiltMaxTan : 0.62);
+    if (latMag > latMaxG) {
+      var kk = latMaxG / latMag;
+      gx *= kk; gy *= kk;
+    }
 
     // —— 重力低通滤波（60ms），但保留剧烈甩动 ——
     if (!this._ever) { this._ever = true; this.gx = gx; this.gy = gy; }
@@ -518,7 +534,8 @@
       var gm2 = Math.max(1e-3, this.gmag);
       /* 全屏（长边）能降多少像素：短边的 6%（496 宽 → 约 48px）。
        * 再乘 sin(倾角) —— 竖着举时满幅，平放时归零。 */
-      var dropPx = Math.min(this.W, this.Hh) * (this._dropScale || 0.30) * clamp(gm2 / G, 0, 1);
+      /* 静水头最多到盆宽的 30%：不会因为"把手机竖起来"就把水面抽成一片斜坡 */
+      var dropPx = Math.min(this.W, this.Hh) * 0.30 * clamp(gm2 / G, 0, 1);
       var oxc = this.W * 0.5, oyc = this.Hh * 0.5;
       glX = -(this.gx / gm2) * dropPx / (this.W * 0.5);
       glY = -(this.gy / gm2) * dropPx / (this.Hh * 0.5);
