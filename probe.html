@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>方向测试 · 倾斜流体</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: #060a16; touch-action: none; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #c { position: fixed; left: 0; top: 0; display: block; touch-action: none; }
+  #c.hide, #fallback2d.hide { display: none; }
+  #fallback2d { position: fixed; left: 0; top: 0; display: block; touch-action: none; }
+  /* 四角标记：一眼就能看出"屏幕的角"和"画面的角"差多少 */
+  .corner { position: fixed; width: 26px; height: 26px; z-index: 4; pointer-events: none;
+    border: 0 solid #ffd23b; }
+  #tl { left: 0; top: 0; border-right-width: 3px; border-bottom-width: 3px; }
+  #tr { right: 0; top: 0; border-left-width: 3px; border-bottom-width: 3px; }
+  #bl { left: 0; bottom: 0; border-right-width: 3px; border-top-width: 3px; }
+  #br { right: 0; bottom: 0; border-left-width: 3px; border-top-width: 3px; }
+  #center { position: fixed; left: 50%; top: 50%; width: 30px; height: 30px; z-index: 4;
+    margin: -15px 0 0 -15px; pointer-events: none; }
+  #center:before, #center:after { content: ""; position: absolute; background: rgba(255,210,59,.85); }
+  #center:before { left: 14px; top: 0; width: 2px; height: 30px; }
+  #center:after { left: 0; top: 14px; width: 30px; height: 2px; }
+  #hud { position: fixed; left: 30px; right: 30px; top: calc(32px + env(safe-area-inset-top, 0px));
+    z-index: 5; font-size: 11px; line-height: 1.6; color: rgba(210,228,255,.9);
+    background: rgba(10,18,34,.72); border: 1px solid rgba(140,190,255,.2);
+    border-radius: 8px; padding: 6px 8px; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<canvas id="fallback2d" class="hide"></canvas>
+<div class="corner" id="tl"></div>
+<div class="corner" id="tr"></div>
+<div class="corner" id="bl"></div>
+<div class="corner" id="br"></div>
+<div id="center"></div>
+<div id="hud">点一下屏幕任意位置，看水包落在哪里</div>
+
+<script src="fluid-core.js"></script>
+<script src="collapse.js"></script>
+<script src="app.js"></script>
+<script type="module">
+  import { FluidRenderer } from './render3d.js';
+  try {
+    const inst = new FluidRenderer(document.getElementById('c'), {});
+    if (inst.ready) window.__FLUID_RENDERER_READY__(inst);
+    else window.FLUID_RENDER_ERROR = String((inst.error && inst.error.message) || inst.error || 'no gl');
+  } catch (e) {
+    window.FLUID_RENDER_ERROR = String((e && e.message) || e);
+  }
+</script>
+<script src="probe.js"></script>
+</body>
+</html>

@@ -447,6 +447,26 @@
   }
 
   var dragging = false;
+  /* 已登录的触摸点（同一时刻可能有手指正按着）。
+   * 每帧按指针事件时的换算方式记下位置，视图对齐/尺寸变化后可以重新换算，
+   * 不用再依赖事件里那个已经过时的 offset。 */
+  var livePointers = {};
+  var lastViewMap = null;
+  function refreshPointers() {
+    updateViewMap();
+    var m = { sx: viewMap.sx, sy: viewMap.sy, ox: viewMap.ox, oy: viewMap.oy };
+    if (lastViewMap) {
+      var kx = m.sx / (lastViewMap.sx || 1), ky = m.sy / (lastViewMap.sy || 1);
+      for (var id in livePointers) {
+        var p = livePointers[id];
+        /* css 坐标不变，但视野映射变了：近似地按比例重算一次水盆坐标 */
+        p.x = ((p.x / (lastViewMap.sx || 1)) * kx - m.ox) / Math.max(1, S.viewCap ? S.viewCap.w : S.W) * S.W;
+        p.y = ((p.y / (lastViewMap.sy || 1)) * ky - m.oy) / Math.max(1, S.viewCap ? S.viewCap.h : S.H) * S.H;
+        if (dragging) { try { S.sim.poke(p.x, p.y, 0.3); } catch (e) { } }
+      }
+    }
+    lastViewMap = m;
+  }
   canvas.addEventListener('pointerdown', function (e) {
     if (!S.auto) requestSensor();
     var p = toWorld(e);
@@ -455,6 +475,7 @@
     else tap.n = 1;
     tap.t = now; tap.x = p.x; tap.y = p.y;
     dragging = true;
+    livePointers[e.pointerId] = { x: p.x, y: p.y };
     try { canvas.setPointerCapture(e.pointerId); } catch (e1) { }
     if (tap.n >= 2) {
       S.sim.blast(p.x, p.y, 1.2);
@@ -469,13 +490,19 @@
   canvas.addEventListener('pointermove', function (e) {
     if (!dragging) return;
     var p = toWorld(e);
+    livePointers[e.pointerId] = { x: p.x, y: p.y };
     S.sim.poke(p.x, p.y, 0.35);
   }, { passive: true });
 
   function endDrag(e) {
     dragging = false;
     if (e && e.pointerId != null) { try { canvas.releasePointerCapture(e.pointerId); } catch (e1) { } }
+    if (e && e.pointerId != null) delete livePointers[e.pointerId];
   }
+  /* 窗口失去焦点 / 页面被切走：手指可能已经不在了，别让"按住"状态卡住 */
+  function dropAllPointers() { dragging = false; livePointers = {}; }
+  window.addEventListener('blur', dropAllPointers);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) dropAllPointers(); });
   canvas.addEventListener('pointerup', endDrag, { passive: true });
   canvas.addEventListener('pointercancel', endDrag, { passive: true });
   canvas.addEventListener('pointerleave', endDrag, { passive: true });
@@ -607,12 +634,18 @@
     if (!S.sim.fill) S.sim.fill = 1;
     if (FILL_IDX !== 1) setFill(FILL_IDX);
     else if (R && R.setFill) R.setFill(1);
-    document.getElementById('calib').addEventListener('click', doCalib);
-    document.getElementById('autoTilt').addEventListener('click', toggleAuto);    document.getElementById('pour').addEventListener('click', function () { doReset(false); });
-    document.getElementById('reset').addEventListener('click', function () { doReset(true); });
-    document.getElementById('hideUi').addEventListener('click', toggleUI);
-    var fs = document.getElementById('fullscreen');
-    if (fs) fs.addEventListener('click', toggleFullscreen);
+    /* 按钮与提示都是可选的：方向测试页（probe.html）不带这些控件，
+     * 这里缺哪个就跳哪个，主循环和触摸照样跑。 */
+    function on(id, fn) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener('click', fn);
+    }
+    on('calib', doCalib);
+    on('autoTilt', toggleAuto);
+    on('pour', function () { doReset(false); });
+    on('reset', function () { doReset(true); });
+    on('hideUi', toggleUI);
+    on('fullscreen', toggleFullscreen);
 
     window.addEventListener('resize', function () { setTimeout(resize, 100); });
     /* 视觉视口变化（工具栏收起、页面缩放）后重新量一次尺寸 */
@@ -632,6 +665,8 @@
       if (!changed) return;
       S.viewCap = { w: cw, h: ch, left: left || 0, top: top || 0 };
       S.dpr = Math.min(S.dprCap, Math.max(1, window.devicePixelRatio || 1));
+      /* 正在按着的手指：按新的视野换算一次，免得手指下的水包被甩开 */
+      try { refreshPointers(); } catch (e) { }
       if (rendererKind === 'webgl' && R) {
         if (R.setViewCap) R.setViewCap(S.viewCap, cw, ch);
       } else if (rendererKind === '2d') {

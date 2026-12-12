@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>对齐快照 · 倾斜流体</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: #060a16; -webkit-user-select: none; user-select: none;
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  /* 黄色角标 = 屏幕四角（用 fixed 贴边，任何浏览器都该贴住屏幕） */
+  .corner { position: fixed; width: 30px; height: 30px; z-index: 9; pointer-events: none;
+    border: 0 solid #ffd23b; }
+  #tl { left: 0; top: 0; border-right-width: 3px; border-bottom-width: 3px; }
+  #tr { right: 0; top: 0; border-left-width: 3px; border-bottom-width: 3px; }
+  #bl { left: 0; bottom: 0; border-right-width: 3px; border-top-width: 3px; }
+  #br { right: 0; bottom: 0; border-left-width: 3px; border-top-width: 3px; }
+  #mid { position: fixed; left: 50%; top: 50%; width: 34px; height: 34px;
+    margin: -17px 0 0 -17px; z-index: 9; pointer-events: none; }
+  #mid:before, #mid:after { content: ""; position: absolute; background: rgba(255,210,59,.9); }
+  #mid:before { left: 16px; top: 0; width: 2px; height: 34px; }
+  #mid:after { left: 0; top: 16px; width: 34px; height: 2px; }
+
+  /* 被测画布：和主页面完全一样的定位方式（fixed, left/top 0），铺满布局视口 */
+  #probe { position: fixed; left: 0; top: 0; display: block; background: #0d3a6e;
+    border: 0; }
+  /* 画布自己的边界线：贴在画布四边，和黄色角标一比就知道差多少 */
+  #cbox { position: fixed; left: 0; top: 0; z-index: 8; pointer-events: none;
+    border: 2px solid #29ff7a; box-sizing: border-box; }
+  #rect { position: absolute; right: 2px; bottom: 2px; font-size: 10px; color: #baffd9;
+    background: rgba(0,0,0,.45); padding: 1px 4px; white-space: nowrap; }
+  #info { position: fixed; left: 36px; right: 36px; top: 40px; z-index: 10;
+    font-size: 11px; line-height: 1.55; color: #d7e8ff; background: rgba(6,10,22,.86);
+    border: 1px solid rgba(140,190,255,.25); border-radius: 8px; padding: 6px 8px;
+    white-space: pre-wrap; word-break: break-all; pointer-events: none; }
+</style>
+</head>
+<body>
+<!-- 被测画布：铺满全屏，和主程序用同一条 CSS 规则 -->
+<canvas id="probe"></canvas>
+<div id="cbox"><span id="rect">-</span></div>
+<div class="corner" id="tl"></div>
+<div class="corner" id="tr"></div>
+<div class="corner" id="bl"></div>
+<div class="corner" id="br"></div>
+<div id="mid"></div>
+<div id="info">测量中…</div>
+<script src="snap.js"></script>
+</body>
+</html>
