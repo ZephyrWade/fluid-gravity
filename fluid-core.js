@@ -268,6 +268,8 @@
     this._fill(!!animate);
     this.pour = animate ? POUR_TIME : 0;
     this.time = 0;
+    this._vRef = 0;            // 新的一滩水，体积基准重新定
+    this._vT = 0;
   };
 
   /* “湿/干”阈值 */
@@ -336,6 +338,26 @@
     if (this.orient === 1) { sgx = gy; sgy = -gx; }
     else if (this.orient === 3) { sgx = -gy; sgy = gx; }
     gx = sgx; gy = sgy;
+
+    /* —— 横向倾斜的回放衰减（治"斜着拿，水一路往下淌"）——
+     * 手机的传感器轴是**物理**的：竖着拿手机、往一边歪 40°，屏幕平面里
+     * 拿到的重力是 (sin40°, cos40°)·g ≈ (6.3, 7.5) —— 横向的分量**带着**
+     * 一个几乎满值的"向下"。可屏幕是 9:19.5 的长条，这点"向下"在画面上
+     * 等于几十倍的水头，于是水就一路冲到屏幕底边，看上去像"水全跑到下面
+     * 去了、盆变小了、偏到左下"。
+     * 真实的浅水盆在 9:19.5 这种长宽比下，同样的倾斜会被侧壁挡住：
+     * 盆长是宽的 2 倍多，水能堆出来的最大静水头也只有盆宽那么多。
+     * 所以这里按"盆的倾斜水头上限"只保留纵向分量 —— 横向该流多少还是
+     * 流多少，纵向被侧壁限住了。往下（横着拿）倾斜时横向分量小、
+     * 纵向主导，这个衰减几乎不动，正常会淌。
+     * 都是横向倾角本身的函数，竖着举、倾斜角度不变时是常数，
+     * 不会来回晃，也不会出现"相机跟着液体走"。 */
+    var hdrMax = Math.min(this.W, this.Hh) * (this._dropScale || 0.30);
+    var hdrWant = Math.abs(gy) / G * Math.max(this.W, this.Hh) * (this._dropScale || 0.30);
+    var latx = Math.abs(gx) / G * Math.min(this.W, this.Hh) * (this._dropScale || 0.30);
+    var latKeep = 1;
+    if (latx > 1e-6) latKeep = clamp(hdrMax / hdrWant, 0, 1);
+    gy *= latKeep;
 
     // —— 重力低通滤波（60ms），但保留剧烈甩动 ——
     if (!this._ever) { this._ever = true; this.gx = gx; this.gy = gy; }
@@ -535,6 +557,7 @@
     var cSub = Math.min(1, ADV * dt / Math.min(this.hx, this.hy));
     var steps = Math.max(1, Math.ceil(cSub / 0.5));             // 保证每步 ≤ 0.5 格
     var fx0 = vx0 * dt / steps / this.hx, fy0 = vy0 * dt / steps / this.hy;
+    this._advLost = new Float32Array(H.length);
     for (var s = 0; s < steps; s++) {
       if (fx0 > 0) {
         for (j = 0; j < ny; j++) {
@@ -545,6 +568,7 @@
             if (fr < 0.004) continue;
             var m = Math.min(Hn[k] * fx0 * fr, Hn[k] * 0.5);
             if (m > 0) {
+              this._advLost[k] += Hn[k] - q0 * per;
               var room = capH - Hn[k + 1];
               if (m > room) m = room > 0 ? room : 0;
               Hn[k] -= m; Hn[k + 1] += m;
@@ -560,6 +584,7 @@
             if (fr1 < 0.004) continue;
             var m2 = Math.min(Hn[k] * -fx0 * fr1, Hn[k] * 0.5);
             if (m2 > 0) {
+              this._advLost[k] += Hn[k] - q1 * per;
               var room2 = capH - Hn[k - 1];
               if (m2 > room2) m2 = room2 > 0 ? room2 : 0;
               Hn[k] -= m2; Hn[k - 1] += m2;
@@ -576,6 +601,7 @@
             if (fr2 < 0.004) continue;
             var m3 = Math.min(Hn[k] * fy0 * fr2, Hn[k] * 0.5);
             if (m3 > 0) {
+              this._advLost[k] += Hn[k] - q2 * per;
               var room3 = capH - Hn[k + nx];
               if (m3 > room3) m3 = room3 > 0 ? room3 : 0;
               Hn[k] -= m3; Hn[k + nx] += m3;
@@ -591,6 +617,7 @@
             if (fr3 < 0.004) continue;
             var m4 = Math.min(Hn[k] * -fy0 * fr3, Hn[k] * 0.5);
             if (m4 > 0) {
+              this._advLost[k] += Hn[k] - q3 * per;
               var room4 = capH - Hn[k - nx];
               if (m4 > room4) m4 = room4 > 0 ? room4 : 0;
               Hn[k] -= m4; Hn[k - nx] += m4;
@@ -601,6 +628,23 @@
     }
     H.set(Hn);
 
+    /* —— 平流的容量截断：丢掉的必须是"被挡下来"的水 ——
+     * 上面每一格的可搬运量都被 room = capH - 下游水量 截断过。当一格是
+     * **干空**的时候 room = capH（十几格厚），水可以哗地灌进去；可一旦
+     * 下游已经有一层薄水，room 就只剩几个格厚 —— 这时候推过去的水会被
+     * "吞掉"：既没进下游，也没留在原地，每帧丢一点。
+     * 横向倾斜时水长时间压在墙脚那一两列上，这种吞水一秒几十次，
+     * 几秒下来水就少了一大半（看起来像"水盆自己缩了、跑到一角去了"），
+     * 而且只有横向（长条屏压墙脚）才明显 —— 竖直方向是深度方向，
+     * 薄薄一层水平摊开，几乎不触发。
+     * 这里在平流之后把 `守恒量 - H` 的差值原样补回原格：挡下来的水
+     * 留在原处，平流只做"能搬得动的搬运"。 */
+    if (this._advLost > 0) {
+      var bh = this._advLost;
+      this._advLost = 0;
+      for (k = 0; k < H.length; k++) if (bh[k] > 0) H[k] += bh[k];
+    }
+
     /* —— ② 抹平：水面差驱动的对称扩散（严格守恒，同样受容量限制）——
      * 带接触角阻力：厚度远低于 H0 的水膜被钉在干玻璃上，几乎不再横向搬运。
      * 没有这一项，薄层水面天生比厚层低 → 被邻居不断吸过去、无限铺薄，
@@ -608,7 +652,6 @@
      * 满水的边封要从这一项里拿：所以它在体积回拉**之后**才跑，
      * 不然回拉把所有格子等比乘小，贴着湿阈的外圈又会重新变干。 */
     if (this.fill >= 1.3 && !(this._imbal > 0.12)) {
-      window.__DBG_RIM = (window.__DBG_RIM || 0) + 1;
       var nx3 = this.nx, ny3 = this.ny;
       var floor = 0.25 * Math.min(this.hx, this.hy);
       for (i = 0; i < nx3 * ny3; i++) {
@@ -709,19 +752,19 @@
       if (VX[kL] < -2) {
         var vn = -VX[kL];
         this.wallPop[0][j] = Math.min(10, this.wallPop[0][j] + vn * dt * 2);
-        if (vn > 26) this._emitWall(kL, -1, vn, j);
+        if (vn > 40) this._emitWall(kL, -1, vn, j);
         VX[kL] = vn * bounce;
       } else if (VX[kL] < 0) VX[kL] = 0;
       // 撞右墙
       if (VX[kR] > 2) {
         var vp = VX[kR];
         this.wallPop[1][j] = Math.min(10, this.wallPop[1][j] + vp * dt * 2);
-        if (vp > 26) this._emitWall(kR, 1, vp, j);
+        if (vp > 40) this._emitWall(kR, 1, vp, j);
         VX[kR] = -vp * bounce;
       } else if (VX[kR] > 0) VX[kR] = 0;
       // 堆高：从旁边一格挪一点水到墙根（体积守恒）
-      if (this.wallPop[0][j] > 0.02) this._pile(kL, this.wallPop[0][j] * 0.004, nx);
-      if (this.wallPop[1][j] > 0.02) this._pile(kR, this.wallPop[1][j] * 0.004, nx);
+      if (this.wallPop[0][j] > 0.02) this._pile(kL, this.wallPop[0][j] * 0.0015, nx);
+      if (this.wallPop[1][j] > 0.02) this._pile(kR, this.wallPop[1][j] * 0.0015, nx);
       this.wallPop[0][j] *= decay;
       this.wallPop[1][j] *= decay;
     }
@@ -759,34 +802,47 @@
     H[nb] -= amt; H[k] += amt;
   };
 
-  /* 撞墙飞溅：一簇粒子朝屏幕内抛出 */
+  /* 飞溅粒子
+   *
+   * 【水不能一溅就没了】粒子代表被甩出水面的水。以前一个粒子从出现到
+   * 落地、静止、被物理核吸收，最多也只还回去一小部分，剩下的随寿命
+   * 一起蒸发 —— 横向压墙时每秒几十个粒子，几秒下来一滩水就少了一大半
+   * （屏幕上看着就是"水盆缩了、水跑到右下角去了"）。
+   * 现在粒子节点就是"水账"：#wp 记着每个粒子当初从格子里拿走了多少，
+   * 落地时按这个量还回去，寿命到了没落地也整笔还回去；超高时按比例缩，
+   * 保证任何时候粒子的总账都小于在场的水量。
+   * ============================================================= */
   FluidSim.prototype._emitWall = function (k, outSign, vn, j) {
     var mat = this.mat;
     var x0 = outSign < 0 ? 1.5 : this.W - 1.5;
     var y0 = (j + 0.5) * this.hy;
-    /* 阈值从 6 提到 26 px/s：只有真正撞上墙才溅，慢慢推过去不溅 —— 
-     * 否则一倾斜就是满屏白点。 */
-    /* 节流：撞击在每一帧都满足条件，不节流就是每帧几十个粒子常流。
-     * 每 0.06 秒最多一簇，视觉上还是"持续在溅"，但不会铺满屏幕。 */
+    /* 阈值 40 px/s：只有真撞上墙才溅，慢慢推过去不溅 —— */
+    if (vn < 40) return;
     if (this.time - (this._wallT || -1) < 0.06) return;
     if (this.splashes.length > 240) return;
-    var count = Math.min(3, 1 + Math.floor((vn - 26) * 0.12 * (0.4 + mat.splash)));
+    var count = Math.min(3, 1 + Math.floor((vn - 40) * 0.12 * (0.4 + mat.splash)));
     if (count <= 0) return;
     this._wallT = this.time;
     var seed = this.time * 913 + j * 41.3 + (outSign + 2) * 7.7 + vn * 3.1;
+    /* 从墙脚那一格里拿水，按块平分 */
+    var src = this.H[k];
+    var vol = Math.min(src * 0.35, this.per * 0.6) / count;
     for (var c = 0; c < count; c++) {
       var a = hash01(seed + c * 3.17);
       var b = hash01(seed * 1.7 - c * 5.31);
       var d = hash01(seed * 0.7 + c * 9.13);
       var sp = clamp(vn * 45 * (0.4 + mat.splash), 30, 520);
-      this.splashes.push(new Splash(
+      if (vol > 0) this.H[k] = Math.max(0, this.H[k] - vol);
+      var sp2 = new Splash(
         x0 + (d - 0.5) * 5,
         y0 + (b - 0.5) * (this.hy * 1.5),
         -outSign * sp * (0.25 + 0.6 * a),
         (b - 0.45) * sp * 0.9,
         0.8 + a * 2.0,
         0.4 + d * 0.6
-      ));
+      );
+      sp2.wp = vol;                 // 这个粒子账上有多少水
+      this.splashes.push(sp2);
     }
   };
 
@@ -795,7 +851,7 @@
    * ============================================================= */
   FluidSim.prototype._particles = function (dt) {
     var ps = this.splashes, nx = this.nx, ny = this.ny;
-    var H = this.H, mat = this.mat, lv = this.lvl();
+    var H = this.H, mat = this.mat, lv = this.lvl(), per = this.per;
     var drag = Math.exp(-1.1 * dt);
     var g = G * PXM;
     var stick = mat.stick;
@@ -803,7 +859,19 @@
     for (var q = 0; q < n0; q++) {
       var p = ps[q];
       p.life -= dt;
-      if (p.life <= 0) continue;
+      if (p.life <= 0) {
+        /* 寿命到了还没落地：整笔水还给最近的湿格（找不到就还给中心附近） */
+        var rgi = clamp(Math.floor(p.x / this.hx), 0, nx - 1);
+        var rgj = clamp(Math.floor(p.y / this.hy), 0, ny - 1);
+        var rk = rgj * nx + rgi;
+        for (var t = 0; t < 6 && H[rk] <= lv; t++) {
+          rgi = clamp(rgi + (t % 3) - 1, 0, nx - 1);
+          rgj = clamp(rgj + ((t / 3) | 0) - 1, 0, ny - 1);
+          rk = rgj * nx + rgi;
+        }
+        H[rk] += (p.wp || 0);
+        continue;
+      }
       p.lx = p.x; p.ly = p.y;
       p.vx += this.gx * g * dt;
       p.vy += this.gy * g * dt;
@@ -822,13 +890,29 @@
         var e = Math.exp(-stick * 16 * dt);
         p.vx *= e; p.vy *= e;
         if (Math.sqrt(p.vx * p.vx + p.vy * p.vy) < 180 - 120 * stick) {
-          H[k] += p.r * p.r * 0.5;          // 融合回液体
+          /* 落进湿格：把账上的水还回来（只在容量允许范围内） */
+          var wp = p.wp || 0;
+          if (wp > 0) {
+            var room5 = Math.max(0, per * (this.H0 * 6 + 60) * Math.max(1, this.fill || 1) - H[k]);
+            H[k] += Math.min(wp, room5);
+          }
           continue;
         }
       }
       if (out < 900) ps[out++] = p;
     }
     ps.length = out;
+
+    /* 粒子的总账必须小于在场的水：超了就把粒子那一份按比例缩 */
+    var pw = 0;
+    for (var z = 0; z < ps.length; z++) pw += ps[z].wp || 0;
+    var pool = 0;
+    for (z = 0; z < H.length; z++) pool += H[z];
+    if (pw > pool * 0.35 && pw > 0) {
+      var sk = (pool * 0.35) / pw;
+      for (z = 0; z < ps.length; z++) ps[z].wp = (ps[z].wp || 0) * sk;
+    }
+    void ny;
   };
 
   /* =============================================================
@@ -920,11 +1004,29 @@
     if (sum > 1e-6) {
       var dev = this.V0 / sum - 1;
       if (!isFinite(dev) || Math.abs(dev) > 0.08) {
+        /* V0 以**删除线以上**的方式跟着 sum 走，只是"重新定标"，不是修正 */
         this.V0 = sum;
       } else if (Math.abs(dev) < 0.005) {
         var kf = 1 + dev * 0.02;
         if (isFinite(kf)) { kf = clamp(kf, 0.999, 1.001); for (i = 0; i < n; i++) H[i] *= kf; }
       }
+    }
+    /* —— 兜底：水不会被物理吃掉 ——
+     * 倒水动画一结束（pour 归零）水就"停"在这一刻的量：之后无论倾斜、
+     * 撞墙还是飞溅（粒子只按小比例带走），总量都只能在这个基准附近。
+     * 以前没有这一步，水每帧悄悄少一点，几秒下来只剩三分之一：
+     * 水越少、铺得越窄，看起来就是"水盆自己缩了、偏到一角去了"。
+     * 现在只处理 0.5%~8% 的缓慢流失（超过 8% 是 reset / 改水量，
+     * 那一帧以 sum 为准重新定标，见上面）。 */
+    if (!(this._vRef > 0)) { this._vRef = sum; this._vT = 0; }
+    this._vT = (this._vT || 0) + 1;
+    var drift = this._vRef / sum - 1;
+    if (sum > 1e-6 && Math.abs(drift) > 0.005 && Math.abs(drift) < 0.08) {
+      var kd = clamp(1 + drift * 0.5, 0.995, 1.005);
+      for (i = 0; i < n; i++) H[i] *= kd;
+      this.V0 = this._vRef;
+    } else if (!(Math.abs(drift) < 0.08)) {
+      this._vRef = sum;
     }
   };
 
