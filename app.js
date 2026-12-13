@@ -178,10 +178,22 @@
       flowTmp = new Uint8Array(tx * ty * 4);
     }
 
-    canvas.width = Math.round(vw * S.dpr);
-    canvas.height = Math.round(vh * S.dpr);
-    canvas.style.width = vw + 'px';
-    canvas.style.height = vh + 'px';
+    /* 注意：画布的 CSS 尺寸/位置归 mobile-fix 管（它按屏幕和浏览器栏算出画布
+     * 该多大、该放哪）。这里只同步"后备缓冲区的像素尺寸"和渲染器内部尺寸，
+     * 不要去写 canvas.style —— 以前这里每 250ms 把样式整个写回满屏，
+     * mobile-fix 按 500ms 的节奏再修回去，两者来回拉锯：
+     * 手机上看就是画面每隔半秒跳一下、忽而贴顶忽而居中。 */
+    if (canvas.width !== Math.round(vw * S.dpr) || canvas.height !== Math.round(vh * S.dpr)) {
+      canvas.width = Math.round(vw * S.dpr);
+      canvas.height = Math.round(vh * S.dpr);
+    }
+    if (!canvas.style.width) { canvas.style.width = vw + 'px'; canvas.style.height = vh + 'px'; }
+    /* 【恢复现场时被覆盖】resize() 每 250ms（视觉视口事件）就会跑一次，
+     * 它会把 mobile-fix 设好的画布尺寸/位置**整个写回去**（画布又回到满屏、
+     * left/top 被清空），于是最后一句话由"谁后跑"决定：探针截图里
+     * 「画布 CSS 392x735 @ 0,0、视野 未校正」就是这个顺序竞态。
+     * 所以 resize 之后再让 mobile-fix 立刻重算一次，保证画布回到它该在的位置。 */
+    if (window.__MVF_FORCE) { try { window.__MVF_FORCE(); } catch (e) { } }
     if (R) {
       R.setSize(vw, vh, tx, ty, S.dpr);
       applyPalette();

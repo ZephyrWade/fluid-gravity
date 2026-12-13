@@ -49,11 +49,20 @@
   /* 一帧内可能连来好几个 apply（resize + 视觉视口 + 轮询），合并成一次，
    * 否则每一轮都往上叠 clearance，画布会越压越扁。 */
   var pending = 0, queued = false;
+  window.__MVF_BOX = vvBox;   // 调试：直接看它给屏幕框算成了多大
   function schedule() {
     if (queued) return;
     queued = true;
     requestAnimationFrame(function () { queued = false; apply(0); });
   }
+  /* resize()（app.js）恢复画布尺寸之后必须重新算一次 —— 否则画布永远是满屏、
+   * 视野永远是"未校正"，水就照着满屏那套画。单独留一个不走合并的入口，
+   * 因为 resize 之后同一帧里可能还有别的 apply 在排队，合并会把这一次吞掉。 */
+  window.__MVF_FORCE = function () {
+    queued = false;
+    if (pending) { clearTimeout(pending); pending = 0; }
+    try { apply(0); } catch (e) { }
+  };
   function apply(n) {
     n = n || 0;
     var cv = document.getElementById('c');
@@ -73,22 +82,33 @@
      * 视觉视口 / 布局视口就是它露出来的全部高度，clearance = 0，不会误伤。 */
     var maxIH = 0;
     try {
-      maxIH = parseInt(sessionStorage.getItem('mvfMaxIH') || '0', 10) || 0;
+      /* 屏幕高度 = 不可伸缩的视口单位（安卓里 dvh/svh/lvh = 可视区**不含**动态工具栏，
+       * 也就是物理屏幕高度）。取不到就退回"见过的最大的 innerHeight"。 */
+      var m = window.matchMedia ? window.matchMedia('(height: 100lvh)') : null;
+      if (m && m.matches && window.innerHeight > 0) { maxIH = window.innerHeight; }
+      if (!(maxIH > window.innerHeight)) maxIH = parseInt(sessionStorage.getItem('mvfMaxIH') || '0', 10) || 0;
       if (window.innerHeight > maxIH) { maxIH = window.innerHeight; sessionStorage.setItem('mvfMaxIH', String(maxIH)); }
     } catch (e) { maxIH = window.innerHeight; }
     var vvTop = (window.visualViewport && window.visualViewport.offsetTop) || 0;
     var vvH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     var clear = 0;
-    if (maxIH > window.innerHeight + 1 && maxIH > vvH + 1) clear = maxIH - (vvTop + vvH);
+    if (maxIH > vvH + 1) clear = maxIH - (vvTop + vvH);
     if (clear > maxIH * 0.35) clear = 0;
     var wantTop = (want.t || 0) + clear;
     /* 用裁切而不是缩放：画布真实尺寸保持屏幕比例 1:1，只把底边多出来的
      * 那一截藏到浏览器栏后面（现在被看见的那块就是完整的屏幕）。 */
     var wantW = want.w, wantH = Math.max(120, window.innerHeight - wantTop);
-    if (window.__MVF_TRACE) window.__MVF_TRACE.push(['want', wantW, wantH, wantTop, 'rect', r.width, r.height, r.top, 'lastCW', lastCW, lastCH]);
+    window.__MVF_LAST = [window.innerWidth, window.innerHeight, vvH, maxIH, clear, wantTop, wantW, wantH, r.top];
+    /* —— 不能叠着修 ——
+     * 画布是 position:fixed：left/top 直接就是屏幕位置，直接设成期望值。
+     * 以前是"拿当前渲染位置反推 + 每轮抵消"，可同时 resize() 每 250ms 把
+     * 样式写回满屏，两边打架，顶边就被一段段往下推（0 → 272 → 544…），
+     * 探针截图里"忽而贴顶、忽而掉下去"就是这个。 */
+    var left = want.l, top = wantTop;
+    offX = 0; offY = 0;
     if (Math.abs(r.width - wantW) < 1.5 && Math.abs(r.height - wantH) < 1.5 &&
-        Math.abs(r.left - want.l) < 1.5 && Math.abs(r.top - wantTop) < 1.5) {
-      publish(wantW, wantH, r.left, r.top, want.l, wantTop);
+        Math.abs(r.left - left) < 1.5 && Math.abs(r.top - top) < 1.5) {
+      publish(wantW, wantH, left, top);
       return;
     }
     /* 浏览器实际把"设进去的尺寸"渲染成了多少。差 0.4% 以内就是取整/
@@ -102,13 +122,6 @@
     var cw = wantW * lastFix.w;
     var ch = wantH * lastFix.h;
     lastCW = cw; lastCH = ch;
-    /* 位置：保持"当前渲染位置 - 期望位置"这个**固定量**去抵消。
-     * 直接每帧都往反方向挪，浏览器再把它挪回去，就会来回抖。 */
-    var dr = r.left - want.l, dt = r.top - wantTop;
-    if (Math.abs(dr - offX) > 1) offX = dr;
-    if (Math.abs(dt - offY) > 1) offY = dt;
-    var left = want.l - offX;
-    var top = wantTop - offY;
     cv.style.width = cw.toFixed(2) + 'px';
     cv.style.height = ch.toFixed(2) + 'px';
     cv.style.left = left.toFixed(2) + 'px';
@@ -118,7 +131,7 @@
      * 只是屏幕上用的是一块更大的画布。
      * 这里传的是**屏幕在画布坐标里**的位置和尺寸：
      * 画布宽 cw 对应屏幕宽 want.w，左上角 (left, top) 是屏幕在画布中的位置。 */
-    publish(want.w, want.h, left, top, want.l, wantTop);
+    publish(wantW, wantH, left, top);
     if (n < 4) setTimeout(function () { apply(n + 1); }, 30);
   }
   function publish(w, h, left, top) {
@@ -128,6 +141,8 @@
 
   window.__MVF_APPLY = schedule;
   window.__MVF_RESTORE = function(){ try { sessionStorage.removeItem('mvfMaxIH'); } catch(e){} };
+  /* 最近一次判定的全部输入，给探针 HUD 直接显示（不再靠我猜） */
+  window.__MVF_LAST = null;
   window.addEventListener('resize', schedule);
   window.addEventListener('orientationchange', function () { setTimeout(schedule, 60); });
   if (window.visualViewport) {

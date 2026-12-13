@@ -109,7 +109,16 @@
         '  视野 ' + (S && S.geo && S.geo.cap ? px(S.geo.cap.w) + 'x' + px(S.geo.cap.h) +
           ' @ ' + px(S.geo.cap.left) + ',' + px(S.geo.cap.top) : '未校正') + '\n' +
         '重力 ' + (S && S.g ? (S.g.x / 9.81).toFixed(2) + ' , ' + (S.g.y / 9.81).toFixed(2) : '?') +
-        '  绿框=物理水盆  黄角=屏幕四角';
+        '  绿框=物理水盆  黄角=屏幕四角\n' +
+        /* mobile-fix 的判定输入：内宽/内高、视觉视口高、屏幕高、浏览器栏占高、
+         * 期望顶边、期望宽高、画布当前顶边 —— 一行就能看出它怎么想的 */
+        '校正 ' + (function () {
+          var L = window.__MVF_LAST;
+          if (!L) return '未运行';
+          return '内 ' + px(L[0]) + 'x' + px(L[1]) + '  视觉高 ' + px(L[2]) + '  屏幕高 ' + px(L[3]) +
+            '  栏 ' + px(L[4]) + '\n      期望顶边 ' + px(L[5]) + '  期望 ' + px(L[6]) + 'x' + px(L[7]) +
+            '  画布顶边 ' + px(L[8]);
+        })();
       if (t !== last) { bar.textContent = t; last = t; }
     }
     window.__FIELD_DRAW = draw;

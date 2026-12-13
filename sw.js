@@ -1,5 +1,5 @@
 /* 倾斜流体 —— 离线缓存 */
-var CACHE = 'fluid-gravity-v28';
+var CACHE = 'fluid-gravity-v29';
 var ASSETS = [
   './',
   './index.html',
