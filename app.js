@@ -31,6 +31,9 @@
     g: { x: 0, y: 9.81 },
     gy0: 9.81,
     calib: { x: 0, y: 0 },
+    tiltOff: { x: 0, y: 0 },        // 横着拿时记下的持机姿势（见 computeGravity）
+    upright: 0,                     // 1 = 竖着举（屏幕内的下 = 屏幕下沿）
+
     auto: false, autoT: 0,
     sensorOk: false,
     last: 0, acc: 0,
@@ -318,17 +321,35 @@
       return;
     }
     var k = 1 - Math.exp(-14 * dt);
-    S.smooth.x += (S.raw.x - S.calib.x - S.smooth.x) * k;
-    S.smooth.y += (S.raw.y - S.calib.y - S.smooth.y) * k;
+
+    /* —— 竖着拿：屏幕里的"半边斜坡"——
+     * 用户九成时间是竖着举手机。这时屏幕平面里的重力是 (0, 9.8)：
+     * 屏幕下沿就是地面方向。屏幕平放（放桌上）时靠 gz 判"朝上"、水摊平；
+     * 竖直举着就只剩 y 方向 —— 水永远往屏幕底边淌，久了就只剩底下一条。
+     *
+     * 真实的手感不是"重力有多大"，而是"举得多正"：
+     * 举得正 → 水摊开；往左/右歪 → 水顺着那一侧淌下去；
+     * 把顶边压低（低头看）→ 水往顶边流。
+     * 所以竖拿时只取传感器里 x 方向（横向歪）和"顶边压下去多少"，
+     * 下半截那个恒定的大分量按 0.30 折掉 —— 那是持机姿势，不是倾斜。
+     * z 仍然留着：平放/倒扣时物理核靠它判断"屏幕朝上"，水会摊平。 */
+    S.tiltOff.x += (S.raw.x - S.tiltOff.x) * (1 - Math.exp(-dt / 2.5));
+    S.upright += ((S.raw.z != null && Math.abs(S.raw.z) < 4.5 ? 1 : 0) - S.upright) * (1 - Math.exp(-dt / 1.2));
+    var gxr = (S.raw.x - S.tiltOff.x - S.calib.x) * (0.30 + 0.70 * (1 - S.upright));
+    var gyr = (S.raw.y - S.calib.y) * (1 - 0.66 * S.upright);
+    S.smooth.x += (gxr - S.smooth.x) * k;
+    S.smooth.y += (gyr - S.smooth.y) * k;
     var hx = S.smooth.x, hy = S.smooth.y;
     var mag = Math.sqrt(hx * hx + hy * hy);
     if (mag > S.gy0) S.gy0 = mag;
     S.gy0 += (9.81 - S.gy0) * 0.0005;
     var gu = Math.max(1.5, Math.min(S.gy0, 12));
-    if (mag <= gu) { S.g.x = hx; S.g.y = hy; }
-    else { S.g.x = hx / mag * gu; S.g.y = hy / mag * gu; }
+    /* 竖拿时"下"本来就被折成 0.34·g，上限也要跟着降，别把水补回去 */
+    var gu2 = gu * (1 - 0.62 * S.upright);
+    if (mag <= gu2) { S.g.x = hx; S.g.y = hy; }
+    else { S.g.x = hx / mag * gu2; S.g.y = hy / mag * gu2; }
     if (!isFinite(S.g.x)) S.g.x = 0;
-    if (!isFinite(S.g.y)) S.g.y = gu;
+    if (!isFinite(S.g.y)) S.g.y = gu2;
     var z = S.raw.z;
     if (z == null) S.smooth.z = null;
     else S.smooth.z = (S.smooth.z == null) ? z : S.smooth.z + (z - S.smooth.z) * k;
@@ -349,6 +370,12 @@
     adaptQuality(dt);
 
     computeGravity(dt);
+    /* 调试直通：window.__GPSIM = () => ({g:{x,y}, smooth}) 可以直接摆好重力，
+     * 不经过传感器 → 保证逐帧完全稳定，用来测物理本身（不影响正常使用）。 */
+    if (window.__GPSIM) {
+      var _gp = window.__GPSIM();
+      if (_gp) { for (var _q in _gp) S[_q] = _gp[_q]; }
+    }
     S.acc = Math.min(S.acc + dt, 0.1);
     var fixed = 1 / 60, steps = 0;
     while (S.acc >= fixed && steps < 3) {
@@ -600,6 +627,9 @@
   }
   function doCalib() {
     S.calib.x = S.raw.x; S.calib.y = S.raw.y;
+    /* 也把慢基线清零：校准后"现在这个角度"就是端平 */
+    S.tiltOff.x = S.raw.x;
+    S.upright = (S.raw.z != null && Math.abs(S.raw.z) < 4.5) ? 1 : 0;
     S.smooth.x = 0; S.smooth.y = S.gy0;
     showHint('已把当前角度记作“竖直”');
   }

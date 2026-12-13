@@ -59,7 +59,9 @@
         '画布 rect ' + [px(r.left), px(r.top), px(r.width), px(r.height)].join(',') +
         '  CSS ' + cv.style.width + 'x' + cv.style.height + '\n' +
         '水盆 ' + (S && S.sim ? S.sim.W + 'x' + S.sim.Hh : '?') +
-        '  绿框=画布实际位置  黄角=屏幕四角';
+        '  绿框=画布实际位置  黄角=屏幕四角\n' +
+        '重力 ' + (S && S.g ? (S.g.x / 9.81).toFixed(2) + ' , ' + (S.g.y / 9.81).toFixed(2) +
+          '（真实 g/9.8，竖拿时第二项约 0.34）' : '?');
       if (t !== last) { bar.textContent = t; last = t; }
     }
     window.__FIELD_DRAW = draw;
@@ -67,23 +69,41 @@
     window.addEventListener('resize', draw);
     if (window.visualViewport) window.visualViewport.addEventListener('resize', draw);
 
-    /* 点一下，报"水包出现在画面的百分之几" */
-    var before = null;
-    cv.addEventListener('pointerdown', function () {
+    /* 点一下，报"水包出现在画面的百分之几"。
+     * 【以前读错】500ms 后直接找"水量增加最多的那一格"：水一直在流，
+     * 水堆在右边时，右边本来就是往上涨的那一侧，读数自然全落在 80~99%。
+     * 现在只看"离点击点最近的一圈"（半径 6 格），并且只报离点击点
+     * 最近的那个明显多出来的水包 —— 点击点和画面的对应关系才是要测的东西。 */
+    var before = null, downXY = null;
+    cv.addEventListener('pointerdown', function (e) {
       var S = window.FLUID_STATE;
       if (!S || !S.sim) return;
       before = Float32Array.from(S.sim.H);
+      var r = cv.getBoundingClientRect();
+      downXY = [e.clientX - r.left, e.clientY - r.top, r.width, r.height];
       setTimeout(function () {
         var sim = S.sim, H = sim.H, nx = sim.nx, ny = sim.ny;
-        var bk = -1, bd = 0;
+        if (!before || !downXY) return;
+        /* 点击位置换算成格（和主程序同一套：画布内像素比例） */
+        var gx = downXY[0] / Math.max(1, downXY[2]) * nx;
+        var gy = downXY[1] / Math.max(1, downXY[3]) * ny;
+        var best = -1, bestD = 1e9, grow = 0;
         for (var i = 0; i < H.length; i++) {
           var d = H[i] - before[i];
-          if (d > bd) { bd = d; bk = i; }
+          if (d > 0) grow++;
+          var ci = i % nx, cj = (i / nx) | 0;
+          if (ci < gx - 6 || ci > gx + 6 || cj < gy - 6 || cj > gy + 6) continue;
+          if (d < sim.per * 0.02) continue;
+          var dd = (ci + 0.5 - gx) * (ci + 0.5 - gx) + (cj + 0.5 - gy) * (cj + 0.5 - gy);
+          if (dd < bestD) { bestD = dd; best = i; }
         }
-        if (bk < 0) return;
-        var cx = ((bk % nx) + 0.5) / nx, cy = (((bk / nx) | 0) + 0.5) / ny;
-        bar.textContent += '\n水包出现在 ' + (cx * 100).toFixed(1) + '% , ' + (cy * 100).toFixed(1) + '%';
-      }, 500);
+        var head = '点击 ' + (gx / nx * 100).toFixed(1) + '% , ' + (gy / ny * 100).toFixed(1) + '%';
+        if (best < 0) { bar.textContent += '\n' + head + ' → 附近没找到水包（画面可能对不上）'; return; }
+        var cx = ((best % nx) + 0.5) / nx, cy = (((best / nx) | 0) + 0.5) / ny;
+        var off = Math.sqrt(bestD) * (sim.hx || 9);
+        bar.textContent += '\n' + head + ' → 水包出现在 ' + (cx * 100).toFixed(1) + '% , ' +
+          (cy * 100).toFixed(1) + '%（差 ' + off.toFixed(0) + 'px）';
+      }, 400);
     });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(boot, 400); });

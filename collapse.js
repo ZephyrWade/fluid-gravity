@@ -20,7 +20,7 @@
  *    · 最多 4 秒，最少把水排到原来的 22% 为止
  *  冷却 6 秒内不会再触发；冷却结束后只要再满足条件就会再来一次。
  *
- *  关闭方式：地址栏加 ?collapse=0
+ *  关闭方式：默认关闭（见下方 ON 的说明）；地址栏 ?collapse=1 打开。
  * ============================================================= */
 (function (root) {
   'use strict';
@@ -35,6 +35,15 @@
   var ON = true;
   try {
     if (typeof location !== 'undefined' && /[?&]collapse=0/.test(location.search)) ON = false;
+  } catch (e) { }
+  /* 「重力场坍塌」是一个独立玩法，但它的触发条件在真机上太容易满足：
+   * 竖着拿手机（最常见）本身就是"大倾斜"，水面一有点起伏
+   * （maxDepth/mean > 2.2）、湿区一过 55%，它就把整池水塌掉喷光。
+   * 用户看到的"水在某一侧缩成一条 / 几秒后水没了"，很大一部分就是它。
+   * 现在默认关掉，想要就 ?collapse=1。 */
+  try {
+    if (typeof location !== 'undefined' && /[?&]collapse=1/.test(location.search)) ON = true;
+    else if (typeof location !== 'undefined') ON = false;
   } catch (e) { }
 
   /* —— ① 让水面坡度驱动能放大（坍塌时水塌得更凶） —— */

@@ -441,7 +441,10 @@
     /* 液面失衡度：湿格水面（水深）相对全场均值的起伏 / H0。
      * 它是平流的开关 —— 平的一滩 ≈ 0，猛甩/撞墙时明显抬高。 */
     this._updateImbal();
+    var _m0 = 0; for (i = 0; i < n; i++) _m0 += this.H[i];
     this._flow(dt);
+    var _m1 = 0; for (i = 0; i < n; i++) _m1 += this.H[i];
+    this._flowMass = [(_m1 - _m0).toFixed(3)];
     this._shore(dt);
     this._particles(dt);
     this._stabilize();
@@ -527,6 +530,26 @@
     /* 壁高：一格的盛水上限。它代表"容器能挡住多高的堆"，
      * 不是"水膜该有多厚"。放宽到 H0 的 4 倍，倾斜时低处才能堆起来。 */
     var capH = per * (this.H0 * 4.0 + 8) * Math.max(1, this.fill || 1);
+    /* —— 边界条件：数字"墙"必须跟盆的长宽比一致 ——
+     * 以前四面都有一层"墙"：撞墙的流速被吸收掉，靠墙那一列的水被
+     * _pile 往墙根推、堆高。格子只有 8~9 个像素一格，可是屏幕左右隔
+     * 393px、上下隔 684px —— 一台 9:19.5 的手机，在物理层等于左右各站了
+     * 一堵**两倍坡度**的墙。同样 2 的倾斜：往下淌 cy 0.54、水照旧摊满
+     * 56% 的屏幕；往右淌却是 cx 0.82、水被压成一窄条（0.91 时才肯停）。
+     * 用户最自然的动作又恰好是"竖着拿、往左/右歪一点" —— 撞上的就是那堵
+     * 不存在的墙。
+     *
+     * 真实的浅盆里，水能堆多高由**长边方向**的侧壁决定：长条盆的短边两侧
+     * 挡不住水，水会顺着长边一路摊开。所以这里把"堆高/封边"那几项
+     * （单格容量、接触角势垒、干区膜厚、撞墙堆高）按"该方向能铺开多远"
+     * 缩放：两个方向的"单位距离坡度"相等。体积、守恒、飞溅全都不动。 */
+    var ekW = Math.min(this.W, this.Hh);
+    /* 长边的墙按"能摊开多远"软化，短边的墙保持原样 */
+    var ekSx = Math.min(1, ekW / this.W) * 3.0;
+    var ekSy = 1;
+    /* 单格容量跟着方向走：左右方向水能沿长边摊开，一格里就不该再有额外的"墙" */
+    var capHx = capH * ekSx;
+    var capHy = capH * ekSy;
 
     /* 水面（相对池底）= 水深 + 池底地形 + 重力把水面压出来的斜面 */
     var glX = 0, glY = 0;
@@ -555,8 +578,7 @@
      * 最终收敛到 Dp + d = 常数，水边是地面把水面切断的那条线。
      * 干格没有水面，用"池底 + 一层半格厚的膜"当它的水位 ——
      * 湿格水位比它高，水就会自己漫过去；漫不过去就停在水边。 */
-    var film = Math.min(this.H0, Math.min(this.hx, this.hy) * 0.5);
-    for (j = 0; j < ny; j++) {
+    var film = Math.min(this.H0, Math.min(this.hx, this.hy) * 0.5);    for (j = 0; j < ny; j++) {
       for (i = 0; i < nx; i++) {
         k = j * nx + i;
         H[k] = H[k] > 0 ? H[k] : 0;
@@ -586,7 +608,7 @@
             var m = Math.min(Hn[k] * fx0 * fr, Hn[k] * 0.5);
             if (m > 0) {
               this._advLost[k] += Hn[k] - q0 * per;
-              var room = capH - Hn[k + 1];
+              var room = capHx - Hn[k + 1];
               if (m > room) m = room > 0 ? room : 0;
               Hn[k] -= m; Hn[k + 1] += m;
             }
@@ -602,7 +624,7 @@
             var m2 = Math.min(Hn[k] * -fx0 * fr1, Hn[k] * 0.5);
             if (m2 > 0) {
               this._advLost[k] += Hn[k] - q1 * per;
-              var room2 = capH - Hn[k - 1];
+              var room2 = capHx - Hn[k - 1];
               if (m2 > room2) m2 = room2 > 0 ? room2 : 0;
               Hn[k] -= m2; Hn[k - 1] += m2;
             }
@@ -719,8 +741,8 @@
          * 干格接过一点水就自动变湿（L 里那层膜立刻变成真的水深），
          * 所以这里只需要一个很小的加湿门槛，不再用势垒封边。 */
         var amt = diff * f * per;
-        if (amt > 0) amt = Math.min(amt, Rc[k], capH - H[k + 1]);
-        else amt = Math.max(amt, -Rc[k + 1], H[k] - capH);
+        if (amt > 0) amt = Math.min(amt, Rc[k], capHx - H[k + 1]);
+        else amt = Math.max(amt, -Rc[k + 1], H[k] - capHx);
         if (amt === 0) continue;
         H[k] -= amt; H[k + 1] += amt;
         if (amt > 0) Rc[k] -= amt; else Rc[k + 1] += amt;
@@ -733,8 +755,8 @@
         var diffY = L[k] - L[k + nx];
         if (diffY === 0) continue;
         var amtY = diffY * f * per;
-        if (amtY > 0) amtY = Math.min(amtY, Rc[k], capH - H[k + nx]);
-        else amtY = Math.max(amtY, -Rc[k + nx], H[k] - capH);
+        if (amtY > 0) amtY = Math.min(amtY, Rc[k], capHy - H[k + nx]);
+        else amtY = Math.max(amtY, -Rc[k + nx], H[k] - capHy);
         if (amtY === 0) continue;
         H[k] -= amtY; H[k + nx] += amtY;
         if (amtY > 0) Rc[k] -= amtY; else Rc[k + nx] += amtY;
