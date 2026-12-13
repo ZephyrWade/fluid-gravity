@@ -186,6 +186,8 @@ export class FluidRenderer {
         uLightSpin: { value: 0 },
         uZoom: { value: 1 },
         uExag: { value: 1 },
+        /* 卡顿时由 app.js 调到 2：着色器少算几层细节，可逆，不改变画面尺寸 */
+        uLodDrop: { value: 0 },
         uContour: { value: 0 },
         uBed: { value: new THREE.Color(0x0d2a5c) },
         uAspect: { value: 1 },

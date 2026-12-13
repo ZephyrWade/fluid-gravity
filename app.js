@@ -146,7 +146,10 @@
     var vw = Math.max(200, Math.round(window.innerWidth || 200));
     var vh = Math.max(200, Math.round(window.innerHeight || 200));
     S.vw = vw; S.vh = vh;
-    S.dpr = Math.min(S.dprCap, Math.max(1, window.devicePixelRatio || 1));
+    /* 像素比取设备的一半：dpr 2.75 的手机按 1.375 画，肉眼几乎看不出差别，
+     * 但着色器的计算量直接砍到四分之一 —— 以前是"先按满分辨率跑，
+     * 掉帧再降档"，降档那一下画面会变、会糊；现在起点就是稳的。 */
+    S.dpr = Math.min(S.dprCap, Math.max(1, (window.devicePixelRatio || 1) / 2));
     S.W = vw; S.H = vh;
     S.portrait = vh > vw * 1.05;
     document.body.classList.toggle('portrait', S.portrait);
@@ -458,25 +461,36 @@
     void cx; void cz;
   }
 
-  /* 自适应画质：连续掉帧时先降像素比（对片元着色器最有效），
-   * 再降网格 LOD；稳定久了慢慢升回去。 */
+  /* 自适应画质。
+   *
+   * 【以前这里会"放大"画面】掉帧时它把 S.dprCap 一档档往下砍（2.0 → 1.7 →
+   * 1.4 → 1.1），而 dprCap 是**从启动就封顶**的：只要第一秒掉过帧，
+   * 整个会话的清晰度就永久降了，之后再也不会回升。手机上冷启动那段
+   * （加载、编译着色器、铺水动画）本来就慢 —— 用户看到的"水在正中 →
+   * 几秒后被放大两三次 → 变糊、偏到一边"，就是这个定时器在后台一路降档：
+   * 画面内容被重新缩放、canvas 被重设尺寸，边缘就糊成一团、"像被放大"。
+   *
+   * 现在：掉帧时**不降**分辨率（分辨率由物理 dpr/2 封顶，见 resize），
+   * 而是让着色器自己简化：远处/密处少算几层细节（uLodDrop 1 → 2）。
+   * 这个开关是可逆的，不掉帧就恢复 —— 画质档位不再"一降到底"。 */
   function adaptQuality(dt) {
     var ms = S.frameMs;
     if (ms > 24) {
       if (++S.slow >= 60) {
         S.slow = 0;
-        if (S.dprCap > 1.1) {
-          S.dprCap = Math.max(1.1, S.dprCap - 0.3);
-          resize();
-        } else if (R && R.lod > 0) {
-          R.setLod(R.lod - 1);
+        if (S.lodDrop < 2 && R && R.mat) {
+          S.lodDrop = 2;
+          R.mat.uniforms.uLodDrop.value = 2;
         }
       }
       S.fast = 0;
     } else if (ms < 19) {
       if (++S.fast >= 900) {
         S.fast = 0;
-        if (R && R.lod < 2) R.setLod(R.lod + 1);
+        if (S.lodDrop > 0 && R && R.mat) {
+          S.lodDrop = 0;
+          R.mat.uniforms.uLodDrop.value = 0;
+        }
       }
     } else { S.slow = 0; S.fast = 0; }
     void dt;
@@ -745,7 +759,10 @@
       if (!(cw > 0) || !(ch > 0)) return;
       var scrW = (vp && vp.w) || S.W, scrH = (vp && vp.h) || S.H;
       window.__MVF_STATE = { w: cw, h: ch, left: left || 0, top: top || 0, scrW: scrW, scrH: scrH };
-      S.dpr = Math.min(S.dprCap, Math.max(1, window.devicePixelRatio || 1));
+      /* 像素比取设备的一半：dpr 2.75 的手机按 1.375 画，肉眼几乎看不出差别，
+     * 但着色器的计算量直接砍到四分之一 —— 以前是"先按满分辨率跑，
+     * 掉帧再降档"，降档那一下画面会变、会糊；现在起点就是稳的。 */
+    S.dpr = Math.min(S.dprCap, Math.max(1, (window.devicePixelRatio || 1) / 2));
       applyViewCap();
     };
     if (screen.orientation && screen.orientation.addEventListener) {

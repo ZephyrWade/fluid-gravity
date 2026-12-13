@@ -137,6 +137,11 @@ float depthSub(vec2 uv) {
   return dInterp(uv) + 0.125 * (rawUV(uv) - dInterp(uv)) * latticeSmooth(uv);
 }
 
+/* 卡顿时的简化档（app.js 的 adaptQuality 会把它设成 2，不掉帧就回 0）。
+ * 只影响"算多少缓冲样本"，不改变画面尺寸、位置、放大倍率 ——
+ * 所以切档时画面不会有任何缩放/跳动。 */
+uniform float uLodDrop;
+
 /* =============================================================
  *  自适应抹平：只在"格子之间明显不平"的地方动手
  *
@@ -152,6 +157,11 @@ float depthSub(vec2 uv) {
  *  不会凭空多出或者抹掉一片水。
  * ============================================================= */
 float soft3(vec2 uv) {
+  /* 卡顿档：用 5 点十字代替 9 点 3×3，少一半样本；权重按同样的总和归一 */
+  if (uLodDrop > 0.5) {
+    return (rawUV(uv) * 2.0 + rawUV(uv + vec2(uTexel.x, 0.0)) + rawUV(uv - vec2(uTexel.x, 0.0))
+      + rawUV(uv + vec2(0.0, uTexel.y)) + rawUV(uv - vec2(0.0, uTexel.y))) * (1.0 / 6.0);
+  }
   vec2 t = uTexel;
   float s = rawUV(uv) * 4.0;
   s += (rawUV(uv + vec2(t.x, 0.0)) + rawUV(uv - vec2(t.x, 0.0)) +
@@ -175,6 +185,12 @@ float depthSmooth(vec2 uv) {
  * 梯田不再被切成明暗条纹，而是一条粗细变化的坡。 */
 vec2 depthGrad2(vec2 uv, vec2 d) {
   vec2 g0 = depthGrad(uv, d);
+  /* 卡顿档：跳过第二个样本对的 4 次取样，直接用原始坡度 */
+  if (uLodDrop > 0.5) {
+    float m0 = length(g0);
+    if (m0 > 0.6) g0 *= 0.6 / m0;
+    return g0;
+  }
   vec2 g1 = depthGrad(uv, d * 2.0);
   float rough = abs(soft3(uv) - depthSub(uv)) * uDepthScale;
   float w = smoothstep(5.0, 19.0, rough);
