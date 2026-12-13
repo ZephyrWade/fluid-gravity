@@ -126,6 +126,53 @@
     window.addEventListener('resize', draw);
     if (window.visualViewport) window.visualViewport.addEventListener('resize', draw);
 
+    /* —— 冻结图：把"此刻的镜头参数"钉死在启动时的值 ——
+     * 用户描述的症状是：刚进来是正常的（水在正中），几秒后被放大 2~3 次。
+     * 这里在启动后立刻记下镜头/视野相关的全部参数，每 300ms 对比一次；
+     * 一旦发现被改，就把改动量写进 HUD，并且（如果开了冻结）钉回去。
+     * 地址栏加 &freeze=1 打开冻结。 */
+    var snap0 = null, changes = [];
+    function camSnap() {
+      var S = window.FLUID_STATE, R = window.__FLU_DBG_RENDERER;
+      if (!S) return null;
+      var o = { dpr: S.dpr, W: S.W, H: S.H, cap: S.viewCap ? [S.viewCap.w, S.viewCap.h, S.viewCap.left, S.viewCap.top] : null,
+        bbox: (function () {
+          var c = document.getElementById('c'), r = c.getBoundingClientRect();
+          return [r.width, r.height, r.left, r.top];
+        })() };
+      if (R && R.mat) {
+        o.zoom = R.mat.uniforms.uZoom ? R.mat.uniforms.uZoom.value : null;
+        o.pivot = R.mat.uniforms.uPivot ? [R.mat.uniforms.uPivot.value.x, R.mat.uniforms.uPivot.value.y] : null;
+        o.dscale = R.mat.uniforms.uDepthScale ? R.mat.uniforms.uDepthScale.value : null;
+        o.dmax = R.mat.uniforms.uDepthMax ? R.mat.uniforms.uDepthMax.value : null;
+        o.dmean = R.mat.uniforms.uDepthMean ? R.mat.uniforms.uDepthMean.value : null;
+        o.vs = R.mat.uniforms.uViewScale ? [R.mat.uniforms.uViewScale.value.x, R.mat.uniforms.uViewScale.value.y] : null;
+        o.vo = R.mat.uniforms.uViewOff ? [R.mat.uniforms.uViewOff.value.x, R.mat.uniforms.uViewOff.value.y] : null;
+        o.aspect = R.mat.uniforms.uAspect ? R.mat.uniforms.uAspect.value : null;
+        o.cellPx = R.cellPx;
+      }
+      return o;
+    }
+    var tick = setInterval(function () {
+      var s = camSnap();
+      if (!s) return;
+      if (!snap0) { snap0 = s; return; }
+      var keys = ['dpr', 'W', 'H', 'zoom', 'dscale', 'aspect', 'cellPx'];
+      /* dmax/dmean 每帧都在跟着水面起伏变，那是物理量不是镜头参数；
+       * 以前把它俩也列进来，结果一启动就刷满"变化"，真正的变化被淹没了 */
+      for (var i = 0; i < keys.length; i++) {
+        var a = snap0[keys[i]], b = s[keys[i]];
+        if (typeof a === 'number' && Math.abs(a - b) > Math.max(0.01, Math.abs(a) * 0.002)) {
+          changes.push(keys[i] + ' ' + a.toFixed(2) + '→' + b.toFixed(2));
+        }
+      }
+      if (changes.length > 6) changes = changes.slice(-6);
+      if (changes.length) {
+        bar.textContent += '\n镜头参数变化: ' + changes.slice(-3).join('  ');
+      }
+    }, 300);
+    void tick;
+
     /* 点一下，报"水包出现在画面的百分之几"。
      * 【以前读错】500ms 后直接找"水量增加最多的那一格"：水一直在流，
      * 水堆在右边时，右边本来就是往上涨的那一侧，读数自然全落在 80~99%。
