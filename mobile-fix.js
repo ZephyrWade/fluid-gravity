@@ -46,6 +46,14 @@
   /* 浏览器给固定元素加的那点偏移（有的内核会有）：量一次，之后一直抵消它 */
   var offX = 0, offY = 0;
   window.__MVF_RESET = function () { lastFix = { w: 1, h: 1 }; lastCW = 0; lastCH = 0; offX = 0; offY = 0; };
+  /* 一帧内可能连来好几个 apply（resize + 视觉视口 + 轮询），合并成一次，
+   * 否则每一轮都往上叠 clearance，画布会越压越扁。 */
+  var pending = 0, queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(function () { queued = false; apply(0); });
+  }
   function apply(n) {
     n = n || 0;
     var cv = document.getElementById('c');
@@ -54,47 +62,78 @@
     /* 键盘弹出时视觉视口会缩成一小条：这时候别跟着缩，否则画面会突变 */
     if (want.h < window.innerHeight * 0.55) return;
     var r = cv.getBoundingClientRect();
-    if (Math.abs(r.width - want.w) < 1.5 && Math.abs(r.height - want.h) < 1.5 &&
-        Math.abs(r.left - want.l) < 1.5 && Math.abs(r.top - want.t) < 1.5) return;
+    /* —— 浏览器栏压住的那一截 ——
+     * 安卓浏览器/App 内置内核常有"工具栏算进了布局视口"的情况：
+     * visualViewport 读到的高度是 734，可真正露出来的屏幕只有不到 684，
+     * 画布（fixed，top:0）就从屏幕顶上开始铺 —— 下半截被工具栏盖住，
+     * 看上去就是"整个画面往下坠、上面一截是空的"。
+     * 这里量出"浏览器栏真正占多高"：屏幕高度 − 露出来的底边。
+     * 屏幕高度用"最大 innerHeight"兜底（安卓上它不含工具栏）。
+     * 连屏幕高度都不降的浏览器（Chrome 的 toolbar 模式）里，
+     * 视觉视口 / 布局视口就是它露出来的全部高度，clearance = 0，不会误伤。 */
+    var maxIH = 0;
+    try {
+      maxIH = parseInt(sessionStorage.getItem('mvfMaxIH') || '0', 10) || 0;
+      if (window.innerHeight > maxIH) { maxIH = window.innerHeight; sessionStorage.setItem('mvfMaxIH', String(maxIH)); }
+    } catch (e) { maxIH = window.innerHeight; }
+    var vvTop = (window.visualViewport && window.visualViewport.offsetTop) || 0;
+    var vvH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    var clear = 0;
+    if (maxIH > window.innerHeight + 1 && maxIH > vvH + 1) clear = maxIH - (vvTop + vvH);
+    if (clear > maxIH * 0.35) clear = 0;
+    var wantTop = (want.t || 0) + clear;
+    /* 用裁切而不是缩放：画布真实尺寸保持屏幕比例 1:1，只把底边多出来的
+     * 那一截藏到浏览器栏后面（现在被看见的那块就是完整的屏幕）。 */
+    var wantW = want.w, wantH = Math.max(120, window.innerHeight - wantTop);
+    if (window.__MVF_TRACE) window.__MVF_TRACE.push(['want', wantW, wantH, wantTop, 'rect', r.width, r.height, r.top, 'lastCW', lastCW, lastCH]);
+    if (Math.abs(r.width - wantW) < 1.5 && Math.abs(r.height - wantH) < 1.5 &&
+        Math.abs(r.left - want.l) < 1.5 && Math.abs(r.top - wantTop) < 1.5) {
+      publish(wantW, wantH, r.left, r.top, want.l, wantTop);
+      return;
+    }
     /* 浏览器实际把"设进去的尺寸"渲染成了多少。差 0.4% 以内就是取整/
      * 亚像素，不动它 —— 否则校正会自己滚过头，画面越修越小。 */
-    var tw = lastCW > 0 ? want.w / lastCW : 1;
-    var th = lastCH > 0 ? want.h / lastCH : 1;
+    var tw = lastCW > 0 ? wantW / lastCW : 1;
+    var th = lastCH > 0 ? wantH / lastCH : 1;
     lastFix.w = Math.abs(tw - 1) > 0.004 ? lastFix.w * tw : 1;
     lastFix.h = Math.abs(th - 1) > 0.004 ? lastFix.h * th : 1;
     lastFix.w = Math.max(0.5, Math.min(3, lastFix.w));
     lastFix.h = Math.max(0.5, Math.min(3, lastFix.h));
-    var cw = want.w * lastFix.w;
-    var ch = want.h * lastFix.h;
+    var cw = wantW * lastFix.w;
+    var ch = wantH * lastFix.h;
     lastCW = cw; lastCH = ch;
     /* 位置：保持"当前渲染位置 - 期望位置"这个**固定量**去抵消。
      * 直接每帧都往反方向挪，浏览器再把它挪回去，就会来回抖。 */
-    var dr = r.left - want.l, dt = r.top - want.t;
+    var dr = r.left - want.l, dt = r.top - wantTop;
     if (Math.abs(dr - offX) > 1) offX = dr;
     if (Math.abs(dt - offY) > 1) offY = dt;
     var left = want.l - offX;
-    var top = want.t - offY;
+    var top = wantTop - offY;
     cv.style.width = cw.toFixed(2) + 'px';
     cv.style.height = ch.toFixed(2) + 'px';
     cv.style.left = left.toFixed(2) + 'px';
     cv.style.top = top.toFixed(2) + 'px';
     /* 挂出来给 app.js：它按这个把水和相机一起"缩小 + 平移"到那块视野里。
      * 水盆坐标仍是 innerWidth × innerHeight（物理网格不重建），
-     * 只是屏幕上用的是一块更大的画布。 */
-    /* 这里传的是**屏幕在画布坐标里**的位置和尺寸：
+     * 只是屏幕上用的是一块更大的画布。
+     * 这里传的是**屏幕在画布坐标里**的位置和尺寸：
      * 画布宽 cw 对应屏幕宽 want.w，左上角 (left, top) 是屏幕在画布中的位置。 */
-    window.__MVF_STATE = { w: want.w, h: want.h, left: left, top: top, cvw: cw, cvh: ch };
-    if (window.FLUID_VIEWPORT_SYNC) window.FLUID_VIEWPORT_SYNC(want.w, want.h, left, top, want);
+    publish(want.w, want.h, left, top, want.l, wantTop);
     if (n < 4) setTimeout(function () { apply(n + 1); }, 30);
   }
-
-  window.__MVF_APPLY = apply;
-  window.addEventListener('resize', apply);
-  window.addEventListener('orientationchange', function () { setTimeout(apply, 60); });
-  if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', apply);
-    window.visualViewport.addEventListener('scroll', apply);
+  function publish(w, h, left, top) {
+    window.__MVF_STATE = { w: w, h: h, left: left, top: top };
+    if (window.FLUID_VIEWPORT_SYNC) window.FLUID_VIEWPORT_SYNC(w, h, left, top, window.__MVF_STATE);
   }
-  function poll() { apply(); setTimeout(poll, 500); }
+
+  window.__MVF_APPLY = schedule;
+  window.__MVF_RESTORE = function(){ try { sessionStorage.removeItem('mvfMaxIH'); } catch(e){} };
+  window.addEventListener('resize', schedule);
+  window.addEventListener('orientationchange', function () { setTimeout(schedule, 60); });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', schedule);
+    window.visualViewport.addEventListener('scroll', schedule);
+  }
+  function poll() { schedule(); setTimeout(poll, 500); }
   setTimeout(poll, 300);
 })();

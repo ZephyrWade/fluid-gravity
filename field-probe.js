@@ -45,23 +45,71 @@
     var box = el('div', { position: 'fixed', zIndex: 97, pointerEvents: 'none',
       border: '2px solid #29ff7a', boxSizing: 'border-box' });
     document.body.appendChild(box);
+    var lines = el('div', { position: 'fixed', zIndex: 97, pointerEvents: 'none', overflow: 'hidden' });
+    document.body.appendChild(lines);
+    /* 屏幕坐标的刻度（粉色竖线 / 蓝色横线，只在上下边、左右边各露 36px），
+     * 纯坐标轴参考：屏幕多宽它就多宽，跟画面怎么画无关。 */
+    var edgesEl = el('div', { position: 'fixed', zIndex: 97, pointerEvents: 'none' });
+    document.body.appendChild(edgesEl);
 
     var last = '';
     function draw() {
       var r = cv.getBoundingClientRect();
-      box.style.left = r.left + 'px'; box.style.top = r.top + 'px';
-      box.style.width = r.width + 'px'; box.style.height = r.height + 'px';
-      var vv = window.visualViewport;
+      /* 绿框 = 物理水盆在**当前画面里**的边界。
+       * 注意：它只说明"渲染层认为水盆是这一块"，不能证明这一块就是屏幕 ——
+       * 如果 mobile-fix 判断错了，绿框会跟着错，一样贴边。
+       * 所以探针现在把四个原始数字直接摆出来，不带任何"偏差"推理。 */
       var S = window.FLUID_STATE;
+      var cap = S && S.viewCap;
+      var cw = r.width, ch = r.height;
+      var bw = cap ? Math.min(cw, cw * cap.w / Math.max(1, S.W)) : cw;
+      var bh = cap ? Math.min(ch, ch * cap.h / Math.max(1, S.H)) : ch;
+      var bx = cap ? Math.max(0, Math.min(cw - bw, cap.left)) : 0;
+      var by = cap ? Math.max(0, Math.min(ch - bh, cap.top)) : 0;
+      box.style.left = (r.left + bx) + 'px'; box.style.top = (r.top + by) + 'px';
+      box.style.width = bw + 'px'; box.style.height = bh + 'px';
+      /* 屏幕尺寸：纯坐标轴的参考（跟画面无关，屏幕多宽它就该多宽） */
+      var edges = [['width', 25, '25'], ['width', 50, '50'], ['width', 75, '75'], ['height', 25, '25'], ['height', 50, '50'], ['height', 75, '75']];
+      var eh = '';
+      for (var i = 0; i < edges.length; i++) {
+        var e = edges[i];
+        if (e[0] === 'width') {
+          eh += '<div style="position:absolute;top:0;left:' + e[1] + '%;width:1px;height:36px;background:#ff5ce0"></div>';
+          eh += '<div style="position:absolute;bottom:0;left:' + e[1] + '%;width:1px;height:36px;background:#ff5ce0"></div>';
+        } else {
+          eh += '<div style="position:absolute;left:0;top:' + e[1] + '%;height:1px;width:36px;background:#5cd8ff"></div>';
+          eh += '<div style="position:absolute;right:0;top:' + e[1] + '%;height:1px;width:36px;background:#5cd8ff"></div>';
+        }
+      }
+      edgesEl.innerHTML = eh;
+      edgesEl.style.left = '0px'; edgesEl.style.top = '0px';
+      edgesEl.style.width = window.innerWidth + 'px';
+      edgesEl.style.height = window.innerHeight + 'px';
+      /* 物理水盆：黄线按 sim 的 1/4、1/2、3/4 画在**画布里**
+       * （用画布自己的像素坐标，天然 1:1，不经过任何换算） */
+      var sw = cv.clientWidth || 1, sh = cv.clientHeight || 1;
+      var ph = '';
+      var qs = [0.25, 0.5, 0.75];
+      for (var q = 0; q < qs.length; q++) {
+        var op = q === 1 ? 0.95 : 0.5;
+        ph += '<div style="position:absolute;left:' + (qs[q] * 100) + '%;top:0;width:1px;height:100%;background:rgba(255,210,59,' + op + ')"></div>';
+        ph += '<div style="position:absolute;top:' + (qs[q] * 100) + '%;left:0;height:1px;width:100%;background:rgba(41,255,122,' + op + ')"></div>';
+      }
+      lines.innerHTML = ph;
+      lines.style.left = r.left + 'px'; lines.style.top = r.top + 'px';
+      lines.style.width = (cv.clientWidth || 0) + 'px'; lines.style.height = (cv.clientHeight || 0) + 'px';
+      void sw; void sh;
+      var vv = window.visualViewport;
       var t = '屏幕 ' + screen.width + 'x' + screen.height + ' dpr ' + px(window.devicePixelRatio) + '\n' +
         '布局视口 ' + window.innerWidth + 'x' + window.innerHeight +
-        '  视觉视口 ' + (vv ? px(vv.width) + 'x' + px(vv.height) + ' scale ' + px(vv.scale) : '无') + '\n' +
-        '画布 rect ' + [px(r.left), px(r.top), px(r.width), px(r.height)].join(',') +
-        '  CSS ' + cv.style.width + 'x' + cv.style.height + '\n' +
+        '  视觉视口 ' + (vv ? px(vv.width) + 'x' + px(vv.height) +
+          ' 顶部在 ' + px(vv.offsetTop || 0) : '无') + '\n' +
+        '画布 CSS ' + px(cw) + 'x' + px(ch) + ' @ ' + px(r.left) + ',' + px(r.top) + '\n' +
         '水盆 ' + (S && S.sim ? S.sim.W + 'x' + S.sim.Hh : '?') +
-        '  绿框=画布实际位置  黄角=屏幕四角\n' +
-        '重力 ' + (S && S.g ? (S.g.x / 9.81).toFixed(2) + ' , ' + (S.g.y / 9.81).toFixed(2) +
-          '（真实 g/9.8，竖拿时第二项约 0.34）' : '?');
+        '  视野 ' + (S && S.geo && S.geo.cap ? px(S.geo.cap.w) + 'x' + px(S.geo.cap.h) +
+          ' @ ' + px(S.geo.cap.left) + ',' + px(S.geo.cap.top) : '未校正') + '\n' +
+        '重力 ' + (S && S.g ? (S.g.x / 9.81).toFixed(2) + ' , ' + (S.g.y / 9.81).toFixed(2) : '?') +
+        '  绿框=物理水盆  黄角=屏幕四角';
       if (t !== last) { bar.textContent = t; last = t; }
     }
     window.__FIELD_DRAW = draw;
@@ -98,11 +146,13 @@
           if (dd < bestD) { bestD = dd; best = i; }
         }
         var head = '点击 ' + (gx / nx * 100).toFixed(1) + '% , ' + (gy / ny * 100).toFixed(1) + '%';
-        if (best < 0) { bar.textContent += '\n' + head + ' → 附近没找到水包（画面可能对不上）'; return; }
+        if (best < 0) { bar.textContent += '\n' + head + ' → 附近没找到水包'; return; }
         var cx = ((best % nx) + 0.5) / nx, cy = (((best / nx) | 0) + 0.5) / ny;
         var off = Math.sqrt(bestD) * (sim.hx || 9);
+        /* 这一行只是"离点击最近的那个水包"，数值小是正常的（水包本来就有
+         * 半个格子宽）。它不证明画面没偏 —— 画面是否偏，看绿框/网格和屏幕边。 */
         bar.textContent += '\n' + head + ' → 水包出现在 ' + (cx * 100).toFixed(1) + '% , ' +
-          (cy * 100).toFixed(1) + '%（差 ' + off.toFixed(0) + 'px）';
+          (cy * 100).toFixed(1) + '%（离点击 ' + off.toFixed(0) + 'px）';
       }, 400);
     });
   }

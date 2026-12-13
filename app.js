@@ -115,6 +115,14 @@
        Math.abs(prev.left - cap.left) < 0.5 && Math.abs(prev.top - cap.top) < 0.5);
     if (same) return false;
     S.viewCap = cap;
+    /* geometry：这一次视口更新的"全部原始数字"。探针只报这个，不做任何推理 ——
+     * 以前探针自己算了个"偏差"，但它算的和它对不上是两码事，反而把真问题盖住。 */
+    S.geo = { innerW: window.innerWidth, innerH: window.innerHeight,
+      vvW: window.visualViewport ? window.visualViewport.width : 0,
+      vvH: window.visualViewport ? window.visualViewport.height : 0,
+      vvTop: window.visualViewport ? window.visualViewport.offsetTop : 0,
+      canvasW: canvas.clientWidth, canvasH: canvas.clientHeight,
+      cap: cap ? { w: cap.w, h: cap.h, left: cap.left, top: cap.top } : null };
     if (rendererKind === 'webgl' && R && R.setViewCap) {
       var cvW = canvas.clientWidth || vw, cvH = canvas.clientHeight || vh;
       if (cap) {
