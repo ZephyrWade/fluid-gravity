@@ -358,6 +358,8 @@
       S.g.x = Math.sin(a) * 9.81;
       S.g.y = Math.cos(a) * 9.81;
       S.smooth.z = -9.81;
+      /* 自动演示也要让画面跟着摆（否则演示时水面纹丝不动） */
+      updateTiltDir(dt, S.g.x / 9.81, S.g.y / 9.81);
       return;
     }
     var k = 1 - Math.exp(-14 * dt);
