@@ -263,7 +263,7 @@ void main() {
   n = normalize(vec3(-(gx + slG.x), 1.0, -(gy + slG.y)));
   /* ② 光照方向也跟着歪：斜坡的一侧先亮起来，水面的"斜"才有方向感，
    *    而不是靠明暗整片平移（那种变化人眼看不出方向）。 */
-  L = normalize(uLight + vec3(gDir.x * 0.55, 0.0, gDir.y * 0.55));
+  vec3 L = normalize(uLight + vec3(gDir.x * 0.55, 0.0, gDir.y * 0.55));
 
   /* ---------------- 光照：软、低对比 ---------------- */
   float d1 = max(dot(n, L), 0.0);
