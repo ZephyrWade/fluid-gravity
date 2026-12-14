@@ -335,6 +335,22 @@
     }).catch(function () { startListeners(); });
   }
 
+  /* 画面用的倾斜方向：把屏幕平面内的重力归一化到 -1..1，
+   * 死区以上的部分按比例放大（3° 倾角在 9.81 里只有 0.51，不放大看不出来）。
+   * 单独成函数，是因为 __GPSIM 调试直通也要用它。 */
+  function updateTiltDir(dt, tx, ty) {
+    var m = Math.sqrt(tx * tx + ty * ty);
+    if (m > 0.30) {
+      var n = Math.min(1, m / 4.0);
+      S.tiltDir.x = tx / m * n;
+      S.tiltDir.y = ty / m * n;
+    } else {
+      var f = 1 - Math.min(1, 8 * dt);
+      S.tiltDir.x *= f;
+      S.tiltDir.y *= f;
+    }
+  }
+
   function computeGravity(dt) {
     if (S.auto) {
       var t = S.autoT;
@@ -366,19 +382,9 @@
     var gyr = (S.raw.y - S.calib.y) * (0.30 + 0.70 * (1 - S.upright));
     /* —— 画面倾斜方向：另走一条快通道 ——
      * S.smooth 是喂给物理的，带 14/s 的低通，本来就钝；而"画面上看得出来
-     * 手机在歪"应该跟手。S.tiltDir 专门给渲染用：横向取左右歪、纵向取
-     * 顶边压低，归一化到 -1..1，几乎没有滤波 —— 手机一动，水面立刻起坡。 */
-    var tdx = (S.raw.x - S.tiltOff.x - S.calib.x);
-    var tdy = (S.raw.y - S.calib.y);
-    var tdm = Math.sqrt(tdx * tdx + tdy * tdy);
-    if (tdm > 0.35) {
-      var tn = Math.min(1, tdm / 5.0);
-      S.tiltDir.x = tdx / tdm * tn;
-      S.tiltDir.y = tdy / tdm * tn;
-    } else {
-      S.tiltDir.x *= 1 - Math.min(1, 8 * dt);
-      S.tiltDir.y *= 1 - Math.min(1, 8 * dt);
-    }
+     * 手机在歪"应该跟手。S.tiltDir 专门给渲染用，几乎没有滤波 ——
+     * 手机一动，水面立刻起坡。 */
+    updateTiltDir(dt, S.raw.x - S.tiltOff.x - S.calib.x, S.raw.y - S.calib.y);
     S.smooth.x += (gxr - S.smooth.x) * k;
     S.smooth.y += (gyr - S.smooth.y) * k;
     var hx = S.smooth.x, hy = S.smooth.y;
@@ -417,6 +423,9 @@
     if (window.__GPSIM) {
       var _gp = window.__GPSIM();
       if (_gp) { for (var _q in _gp) S[_q] = _gp[_q]; }
+      /* 调试直通绕过了 computeGravity，画面用的 tiltDir 得在这里补上，
+       * 否则探针/自动化里"倾斜"永远显示成没有倾斜。 */
+      updateTiltDir(dt, S.g.x / 9.81, S.g.y / 9.81);
     }
     S.acc = Math.min(S.acc + dt, 0.1);
     var fixed = 1 / 60, steps = 0;
