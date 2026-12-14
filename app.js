@@ -32,6 +32,7 @@
     gy0: 9.81,
     calib: { x: 0, y: 0 },
     tiltOff: { x: 0, y: 0 },        // 横着拿时记下的持机姿势（见 computeGravity）
+    tiltDir: { x: 0, y: 0 },        // 画面用的倾斜方向（-1..1，几乎不滤波）
     upright: 0,                     // 1 = 竖着举（屏幕内的下 = 屏幕下沿）
 
     auto: false, autoT: 0,
@@ -363,6 +364,21 @@
      * 两个方向用同一个增益：以前纵向多乘一个 1-0.66·upright，竖着举时
      * 往下歪的响应只剩横向的 1/3，水几乎不往下走，摸起来是一坨不动的东西。 */
     var gyr = (S.raw.y - S.calib.y) * (0.30 + 0.70 * (1 - S.upright));
+    /* —— 画面倾斜方向：另走一条快通道 ——
+     * S.smooth 是喂给物理的，带 14/s 的低通，本来就钝；而"画面上看得出来
+     * 手机在歪"应该跟手。S.tiltDir 专门给渲染用：横向取左右歪、纵向取
+     * 顶边压低，归一化到 -1..1，几乎没有滤波 —— 手机一动，水面立刻起坡。 */
+    var tdx = (S.raw.x - S.tiltOff.x - S.calib.x);
+    var tdy = (S.raw.y - S.calib.y);
+    var tdm = Math.sqrt(tdx * tdx + tdy * tdy);
+    if (tdm > 0.35) {
+      var tn = Math.min(1, tdm / 5.0);
+      S.tiltDir.x = tdx / tdm * tn;
+      S.tiltDir.y = tdy / tdm * tn;
+    } else {
+      S.tiltDir.x *= 1 - Math.min(1, 8 * dt);
+      S.tiltDir.y *= 1 - Math.min(1, 8 * dt);
+    }
     S.smooth.x += (gxr - S.smooth.x) * k;
     S.smooth.y += (gyr - S.smooth.y) * k;
     var hx = S.smooth.x, hy = S.smooth.y;
@@ -423,7 +439,7 @@
       }
       /* 背景光团跟着液体重心走，画面有方向感 */
       R.setFocus(S.sim.centroidX(), S.sim.centroidY(),
-        S.g.x / 9.81, S.g.y / 9.81);
+        S.tiltDir.x, S.tiltDir.y);
       /* 一摊水摊得越薄，越要抬高视觉夸张倍率，才看得出水面起伏 */
       /* 均值厚度：色带的相对基准（摊平/堆厚都能铺满整个色带） */
       var dSum = 0, dCnt = 0;
