@@ -359,7 +359,10 @@
     S.tiltOff.x += (S.raw.x - S.tiltOff.x) * (1 - Math.exp(-dt / 2.5));
     S.upright += ((S.raw.z != null && Math.abs(S.raw.z) < 4.5 ? 1 : 0) - S.upright) * (1 - Math.exp(-dt / 1.2));
     var gxr = (S.raw.x - S.tiltOff.x - S.calib.x) * (0.30 + 0.70 * (1 - S.upright));
-    var gyr = (S.raw.y - S.calib.y) * (1 - 0.66 * S.upright);
+    /* 纵向取"顶边压低/抬高"的那一半，横向取"左右歪"的那一半，
+     * 两个方向用同一个增益：以前纵向多乘一个 1-0.66·upright，竖着举时
+     * 往下歪的响应只剩横向的 1/3，水几乎不往下走，摸起来是一坨不动的东西。 */
+    var gyr = (S.raw.y - S.calib.y) * (0.30 + 0.70 * (1 - S.upright));
     S.smooth.x += (gxr - S.smooth.x) * k;
     S.smooth.y += (gyr - S.smooth.y) * k;
     var hx = S.smooth.x, hy = S.smooth.y;
@@ -368,7 +371,7 @@
     S.gy0 += (9.81 - S.gy0) * 0.0005;
     var gu = Math.max(1.5, Math.min(S.gy0, 12));
     /* 竖拿时"下"本来就被折成 0.34·g，上限也要跟着降，别把水补回去 */
-    var gu2 = gu * (1 - 0.62 * S.upright);
+    var gu2 = gu * (1 - 0.30 * S.upright);
     if (mag <= gu2) { S.g.x = hx; S.g.y = hy; }
     else { S.g.x = hx / mag * gu2; S.g.y = hy / mag * gu2; }
     if (!isFinite(S.g.x)) S.g.x = 0;
@@ -656,6 +659,7 @@
   }
   function doReset(clear) {
     S.sim.reset(clear ? 0 : 1, true);
+    if (window.__MVF_FORCE) { try { window.__MVF_FORCE(); } catch (e) { } }
     if (S.fill !== 1) S.sim.setFill(S.fill);   // 重置也保留当前液体量
     showHint(clear ? '重新倒了一滩' : '整屏倒满');
   }
