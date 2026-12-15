@@ -14,8 +14,6 @@ uniform float uDepthScale;     // 纹理 1.0 = 多少像素厚（= cellPx*6，�
 uniform float uDepthMax;
 uniform float uDepthMean;
 uniform float uFlowOn;
-uniform vec2  uGravity;         // 传感器重力在屏幕平面内的方向（-1..1），手机一歪就变
-uniform sampler2D uFlow;        // 速度场，RG8：R=横向 (vx)，G=竖向 (vy)，0.5 = 静止，满量程 ±120px/s
 uniform float uZoom;
 uniform vec2  uPivot;
 uniform float uContour;
@@ -31,23 +29,6 @@ float unpack(vec4 t) { return (t.r * 255.0 * 256.0 + t.g * 255.0) / 65535.0; }
 float rawAt(ivec2 p) {
   p = clamp(p, ivec2(0), ivec2(uTexSize) - 1);
   return unpack(texelFetch(uTex, p, 0));
-}
-
-/* 速度场在这一点上的方向与大小（-1..1，0.5 为静止）。
- * 纹理是行优先的 RGBA8，取样方式与深度场一致。 */
-vec2 flowUV(vec2 uv) {
-  vec2 q = clamp(uv * uTexSize - 0.5, vec2(0.0), uTexSize - 1.0);
-  vec2 c0 = floor(q);
-  vec2 f = q - c0;
-  ivec2 i0 = ivec2(c0);
-  vec4 a = texelFetch(uFlow, i0, 0);
-  vec4 b = texelFetch(uFlow, i0 + ivec2(1, 0), 0);
-  vec4 c = texelFetch(uFlow, i0 + ivec2(0, 1), 0);
-  vec4 d = texelFetch(uFlow, i0 + ivec2(1, 1), 0);
-  vec2 va = vec2(a.r, a.g), vb = vec2(b.r, b.g);
-  vec2 vc = vec2(c.r, c.g), vd = vec2(d.r, d.g);
-  vec2 v = mix(mix(va, vb, f.x), mix(vc, vd, f.x), f.y);
-  return (v - 0.5) * 2.0;
 }
 
 float rawUV(vec2 uv) {
@@ -249,23 +230,8 @@ void main() {
 
   vec3 n = normalize(vec3(-(gx + slG.x), 1.0, -(gy + slG.y)));
 
-  /* ---------------- 倾斜：让"手机正在歪"一眼可见 ----------------
-   * 物理层倾斜后水面要好几秒才重塑完（重心被碗底拽着，慢），
-   * 但"水在倾斜"这件事本身应该立刻看得见 —— 否则就是现在的
-   * "像一潭死水、反馈不足"。
-   * uGravity 是传感器归一化后的重力在屏幕平面里的方向（-1..1），
-   * 不需要等物理，手机一动画面就跟着动。 */
-  vec2 gDir = uGravity;
-  float gMag = min(1.0, length(gDir));
-  /* ① 整片水面的坡跟着倾斜走：一眼看去"水正往那边沉" */
-  gx += gDir.x * 0.42 * gMag;
-  gy += gDir.y * 0.42 * gMag;
-  n = normalize(vec3(-(gx + slG.x), 1.0, -(gy + slG.y)));
-  /* ② 光照方向也跟着歪：斜坡的一侧先亮起来，水面的"斜"才有方向感，
-   *    而不是靠明暗整片平移（那种变化人眼看不出方向）。 */
-  vec3 L = normalize(uLight + vec3(gDir.x * 0.55, 0.0, gDir.y * 0.55));
-
   /* ---------------- 光照：软、低对比 ---------------- */
+  vec3 L = normalize(uLight);
   float d1 = max(dot(n, L), 0.0);
   float d2 = max(dot(n, normalize(vec3(0.55, 0.40, -0.73))), 0.0);
   float lamb = 0.80 + 0.14 * d1 + 0.08 * d2;
@@ -321,28 +287,6 @@ void main() {
    * 用绝对厚度而不是相对，所以不会在厚区里变成等高线。 */
   float edge = smoothstep(2.0, 4.5, dpx) * (1.0 - smoothstep(4.5, 11.0, dpx));
   col += uColFoam * edge * 0.22;
-
-  /* ---------------- 流动显影：水正在往哪流 ----------------
-   * 物理上倾斜后要好几秒才重塑完（见前面 uGravity 那段）。
-   * 但水的"动"本身就是最直接的反馈：速度场里已经有每格的真实流速了，
-   * 以前只声明了 uFlowOn 却没用。这里按流速给水面加一层随流漂移的细纹，
-   * 再让迎流面亮一点 —— 手机一歪，立刻能看到水在朝那边走，
-   * 不用等物理把水面推过去。纹理随速度平移的速度是 0.35 倍，
-   * 免得看起来像"水流在狂奔"（实际流速才十几像素/秒）。 */
-  if (uFlowOn > 0.5) {
-    vec2 fv = flowUV(uv);
-    float fsp = length(fv);
-    /* 沿流向平移的细纹：两层不同频率，避免规则的条纹感 */
-    vec2 along = fv * uTime * 0.35;
-    float ripple = snoise((px + along * 60.0) / 26.0) * 0.6
-                 + snoise((px + along * 55.0) / 11.0) * 0.4;
-    /* 只在真的在动的地方出现（死区已在 sampleFlow 里滤过） */
-    float moving = smoothstep(0.03, 0.22, fsp);
-    col += (uColShallow * 0.5 + uColFoam * 0.5) * ripple * moving * 0.16;
-    /* 迎流/背流面：水面朝水流方向的那一侧略亮，像水被推起来 */
-    float facing = clamp(dot(n.xy, fv) * 6.0, -1.0, 1.0);
-    col += uColFoam * facing * moving * 0.10;
-  }
 
   /* 边缘柔和收掉：按**插值后的**连续厚度做亚格过渡，而不是逐格判定。
    * 网格只有 45×73，若 alpha 直接按格心厚度截断，水边就会沿格线排出

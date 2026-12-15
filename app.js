@@ -32,7 +32,6 @@
     gy0: 9.81,
     calib: { x: 0, y: 0 },
     tiltOff: { x: 0, y: 0 },        // 横着拿时记下的持机姿势（见 computeGravity）
-    tiltDir: { x: 0, y: 0 },        // 画面用的倾斜方向（-1..1，几乎不滤波）
     upright: 0,                     // 1 = 竖着举（屏幕内的下 = 屏幕下沿）
 
     auto: false, autoT: 0,
@@ -335,22 +334,6 @@
     }).catch(function () { startListeners(); });
   }
 
-  /* 画面用的倾斜方向：把屏幕平面内的重力归一化到 -1..1，
-   * 死区以上的部分按比例放大（3° 倾角在 9.81 里只有 0.51，不放大看不出来）。
-   * 单独成函数，是因为 __GPSIM 调试直通也要用它。 */
-  function updateTiltDir(dt, tx, ty) {
-    var m = Math.sqrt(tx * tx + ty * ty);
-    if (m > 0.30) {
-      var n = Math.min(1, m / 4.0);
-      S.tiltDir.x = tx / m * n;
-      S.tiltDir.y = ty / m * n;
-    } else {
-      var f = 1 - Math.min(1, 8 * dt);
-      S.tiltDir.x *= f;
-      S.tiltDir.y *= f;
-    }
-  }
-
   function computeGravity(dt) {
     if (S.auto) {
       var t = S.autoT;
@@ -358,8 +341,6 @@
       S.g.x = Math.sin(a) * 9.81;
       S.g.y = Math.cos(a) * 9.81;
       S.smooth.z = -9.81;
-      /* 自动演示也要让画面跟着摆（否则演示时水面纹丝不动） */
-      updateTiltDir(dt, S.g.x / 9.81, S.g.y / 9.81);
       return;
     }
     var k = 1 - Math.exp(-14 * dt);
@@ -382,11 +363,6 @@
      * 两个方向用同一个增益：以前纵向多乘一个 1-0.66·upright，竖着举时
      * 往下歪的响应只剩横向的 1/3，水几乎不往下走，摸起来是一坨不动的东西。 */
     var gyr = (S.raw.y - S.calib.y) * (0.30 + 0.70 * (1 - S.upright));
-    /* —— 画面倾斜方向：另走一条快通道 ——
-     * S.smooth 是喂给物理的，带 14/s 的低通，本来就钝；而"画面上看得出来
-     * 手机在歪"应该跟手。S.tiltDir 专门给渲染用，几乎没有滤波 ——
-     * 手机一动，水面立刻起坡。 */
-    updateTiltDir(dt, S.raw.x - S.tiltOff.x - S.calib.x, S.raw.y - S.calib.y);
     S.smooth.x += (gxr - S.smooth.x) * k;
     S.smooth.y += (gyr - S.smooth.y) * k;
     var hx = S.smooth.x, hy = S.smooth.y;
@@ -425,9 +401,6 @@
     if (window.__GPSIM) {
       var _gp = window.__GPSIM();
       if (_gp) { for (var _q in _gp) S[_q] = _gp[_q]; }
-      /* 调试直通绕过了 computeGravity，画面用的 tiltDir 得在这里补上，
-       * 否则探针/自动化里"倾斜"永远显示成没有倾斜。 */
-      updateTiltDir(dt, S.g.x / 9.81, S.g.y / 9.81);
     }
     S.acc = Math.min(S.acc + dt, 0.1);
     var fixed = 1 / 60, steps = 0;
@@ -450,7 +423,7 @@
       }
       /* 背景光团跟着液体重心走，画面有方向感 */
       R.setFocus(S.sim.centroidX(), S.sim.centroidY(),
-        S.tiltDir.x, S.tiltDir.y);
+        S.g.x / 9.81, S.g.y / 9.81);
       /* 一摊水摊得越薄，越要抬高视觉夸张倍率，才看得出水面起伏 */
       /* 均值厚度：色带的相对基准（摊平/堆厚都能铺满整个色带） */
       var dSum = 0, dCnt = 0;

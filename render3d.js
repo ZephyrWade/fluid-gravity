@@ -170,8 +170,6 @@ export class FluidRenderer {
       uniforms: {
         uTex: { value: null },
         uFlow: { value: null },
-        uFlowOn: { value: 1 },
-        uGravity: { value: new THREE.Vector2(0, 0) },
         uLight: { value: this.light },
         uColDeep: { value: new THREE.Color(0x0f3aa8) },
         uColMid: { value: new THREE.Color(0x2f9bff) },
@@ -184,6 +182,7 @@ export class FluidRenderer {
         uDepthMax: { value: 1 },
         uDepthMean: { value: 1 },
         uDepthMaxOn: { value: 1 },
+        uFlowOn: { value: 1 },
         uLightSpin: { value: 0 },
         uZoom: { value: 1 },
         uExag: { value: 1 },
@@ -550,14 +549,6 @@ export class FluidRenderer {
     const k = 1 - Math.exp(-1.6 * 0.016);
     u.x += (tx - u.x) * k;
     u.y += (ty - u.y) * k;
-
-    /* 倾斜方向直接喂给着色器：手机一歪，水面的坡和光照立刻跟着歪，
-     * 不用等物理把水面重塑完（那要好几秒）。这里要**快**，
-     * 所以用比背景光团快得多的跟随速度。 */
-    const gu = this.mat.uniforms.uGravity.value;
-    const gk = 1 - Math.exp(-12 * 0.016);
-    gu.x += (gx - gu.x) * gk;
-    gu.y += (gy - gu.y) * gk;
 
     /* 观察镜头：固定倍率，中心始终钉在屏幕正中。
      *
